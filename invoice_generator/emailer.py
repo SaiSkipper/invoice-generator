@@ -14,6 +14,7 @@ SMTP settings are read from environment variables or a .env file, never from cod
 
 from __future__ import annotations
 
+import json
 import os
 import smtplib
 import socket
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
+from string import Formatter
 from typing import Callable, Iterator, Mapping
 
 from .models import EMAIL, Company, Invoice, format_money
@@ -150,34 +152,119 @@ def settings_values(email: str, password: str, name: str = "", host: str = "",
             "SMTP_FROM": formataddr((name.strip(), email)) if name.strip() else email}
 
 
-def build_message(invoice: Invoice, company: Company, pdf_path: Path, sender: str) -> EmailMessage:
+# --------------------------------------------------------------------------- the message text
+
+# What can be used in a message, with an example shown in the app.
+PLACEHOLDERS = {
+    "customer_name": "Café Nour",
+    "invoice_number": "INV-2026-0001",
+    "total": "707.58 JOD",
+    "amount_due": "707.58 JOD (0.00 JOD when paid)",
+    "status": "Awaiting payment / Paid / Unpaid",
+    "payment_message": "Please pay within 30 days, by 04 January 2027.",
+    "due_date": "04 January 2027",
+    "issue_date": "05 December 2026",
+    "company_name": "Bright Pixel Studio",
+}
+DEFAULT_SUBJECT = "Invoice {invoice_number} from {company_name}"
+DEFAULT_BODY = """Dear {customer_name},
+
+Please find attached invoice {invoice_number} for {total}.
+{payment_message}
+
+If you have any questions, just reply to this e-mail.
+
+Kind regards,
+{company_name}"""
+
+
+def message_values(invoice: Invoice, company: Company) -> dict[str, str]:
+    return {
+        "customer_name": invoice.customer_name,
+        "invoice_number": invoice.number,
+        "total": format_money(invoice.total, company.currency),
+        "amount_due": format_money(invoice.amount_due, company.currency),
+        "status": invoice.status.label,
+        "payment_message": invoice.payment_message,
+        "due_date": f"{invoice.due_date:%d %B %Y}" if invoice.due_date else "on receipt",
+        "issue_date": f"{invoice.issue_date:%d %B %Y}",
+        "company_name": company.name,
+    }
+
+
+@dataclass
+class MessageTemplate:
+    """The subject and text of the e-mails, with {placeholders} filled in per invoice."""
+
+    subject: str = DEFAULT_SUBJECT
+    body: str = DEFAULT_BODY
+
+    def check(self) -> None:
+        """Raise ValueError for a misspelled placeholder or a lone brace, before anything is sent."""
+        if not self.subject.strip():
+            raise ValueError("The subject is empty")
+        if not self.body.strip():
+            raise ValueError("The message is empty")
+        for part in (self.subject, self.body):
+            try:
+                names = [name for _, name, _, _ in Formatter().parse(part) if name is not None]
+            except ValueError:
+                raise ValueError("A { or } has no partner. Placeholders look like {customer_name}; "
+                                 "to write a brace itself, type it twice: {{ or }}") from None
+            unknown = sorted({n for n in names if n not in PLACEHOLDERS})
+            if unknown:
+                raise ValueError(f"Unknown placeholder {', '.join('{' + n + '}' for n in unknown)}. "
+                                 f"You can use: {', '.join('{' + n + '}' for n in PLACEHOLDERS)}")
+
+    def render(self, invoice: Invoice, company: Company) -> tuple[str, str]:
+        self.check()
+        values = message_values(invoice, company)
+        subject = " ".join(self.subject.format_map(values).split())  # a subject must be one line
+        return subject, self.body.format_map(values).strip() + "\n"
+
+    @classmethod
+    def load(cls, path: Path) -> MessageTemplate:
+        """Read a saved message, or the default one when there is none yet."""
+        if not path.is_file():
+            return cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            template = cls(str(data["subject"]), str(data["body"]))
+        except (json.JSONDecodeError, KeyError, TypeError) as error:
+            raise ValueError(f"{path.name} is not a valid message file ({error})") from None
+        template.check()
+        return template
+
+    def save(self, path: Path) -> Path:
+        self.check()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"subject": self.subject, "body": self.body}, indent=2, ensure_ascii=False),
+                        encoding="utf-8")
+        return path
+
+
+def text_to_html(text: str) -> str:
+    """Plain text as simple HTML: blank lines start a paragraph, single line breaks stay."""
+    paragraphs = [p for p in text.strip().split("\n\n") if p.strip()]
+    return "\n".join(f"<p>{_html(p.strip()).replace(chr(10), '<br>')}</p>" for p in paragraphs)
+
+
+def build_message(invoice: Invoice, company: Company, pdf_path: Path, sender: str,
+                  template: MessageTemplate | None = None) -> EmailMessage:
     if not invoice.customer_email:
         raise ValueError(f"{invoice.customer_name} has no e-mail address")
-    total = format_money(invoice.total, company.currency)
-    due = f" by {invoice.due_date:%d %B %Y}" if invoice.due_date else ""
+    subject, body = (template or MessageTemplate()).render(invoice, company)
 
     message = EmailMessage()
-    message["Subject"] = f"Invoice {invoice.number} from {company.name}"
+    message["Subject"] = subject
     message["From"] = sender
     message["To"] = f"{invoice.customer_name} <{invoice.customer_email}>"
     if company.email:
         message["Reply-To"] = company.email
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain=sender.rsplit("@", 1)[-1].strip(">") or "localhost")
-
-    message.set_content(
-        f"Dear {invoice.customer_name},\n\n"
-        f"Please find attached invoice {invoice.number} for {total}, payable{due}.\n\n"
-        f"If you have any questions, just reply to this e-mail.\n\n"
-        f"Kind regards,\n{company.name}\n"
-    )
-    message.add_alternative(
-        f"""<p>Dear {_html(invoice.customer_name)},</p>
-<p>Please find attached invoice <b>{_html(invoice.number)}</b> for <b>{_html(total)}</b>, payable{_html(due)}.</p>
-<p>If you have any questions, just reply to this e-mail.</p>
-<p>Kind regards,<br>{_html(company.name)}</p>""",
-        subtype="html",
-    )
+    message.set_content(body)
+    message.add_alternative(text_to_html(body), subtype="html")
     message.add_attachment(pdf_path.read_bytes(), maintype="application", subtype="pdf", filename=pdf_path.name)
     return message
 

@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import __version__
-from .emailer import SmtpSettings, build_message, save_previews, send_all
+from .emailer import MessageTemplate, SmtpSettings, build_message, save_previews, send_all
 from .generator import create_invoices
 from .loader import load_orders
 from .models import Company, format_money
@@ -51,12 +51,13 @@ def email_invoices(args: argparse.Namespace, company: Company, output) -> int:
         print("E-mail needs the PDF files (remove --no-pdf).", file=sys.stderr)
         return EXIT_ERROR
 
+    template = MessageTemplate.load(args.message) if args.message else MessageTemplate()
     settings = SmtpSettings.from_env() if args.email == "send" else None
     sender = settings.sender if settings else (company.email or "invoices@example.com")
     messages, skipped = [], []
     for created in with_pdf:
         try:
-            messages.append(build_message(created.invoice, company, created.pdf, sender))
+            messages.append(build_message(created.invoice, company, created.pdf, sender, template))
         except ValueError as error:
             skipped.append(str(error))
     for reason in skipped:
@@ -82,6 +83,7 @@ def email_invoices(args: argparse.Namespace, company: Company, output) -> int:
 def cmd_read(args: argparse.Namespace) -> int:
     paths = sorted(args.folder.glob("*.pdf")) if args.folder.is_dir() else [args.folder]
     totals: dict[str, Decimal] = {}
+    open_totals: dict[str, Decimal] = {}  # not paid yet
     seen: set[str] = set()  # the merged "All invoices.pdf" repeats invoices that also have their own file
     found = 0
     for path in paths:
@@ -94,12 +96,17 @@ def cmd_read(args: argparse.Namespace) -> int:
         seen.add(summary.number)
         found += 1
         totals[summary.currency] = totals.get(summary.currency, Decimal("0")) + summary.total
-        print(f"  {summary.number}  {summary.customer[:30]:<30}{format_money(summary.total, summary.currency):>16}")
+        if not summary.is_paid:
+            open_totals[summary.currency] = open_totals.get(summary.currency, Decimal("0")) + summary.total
+        print(f"  {summary.number}  {summary.customer[:30]:<30}{format_money(summary.total, summary.currency):>16}"
+              f"  {summary.status.title()}")
     if not found:
         print("No invoice PDFs found.")
         return EXIT_ERROR
     for currency, total in totals.items():
         print(f"  {'':13}  {'Total of ' + str(found) + ' invoice(s)':<30}{format_money(total, currency):>16}")
+        unpaid = open_totals.get(currency, Decimal("0"))
+        print(f"  {'':13}  {'Still to be paid':<30}{format_money(unpaid, currency):>16}")
     return EXIT_OK
 
 
@@ -128,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--merge", action="store_true", help='also combine all PDFs into "All invoices.pdf"')
     create.add_argument("--email", choices=("preview", "send"),
                         help="preview: save the e-mails as .eml files; send: send them via SMTP (.env)")
+    create.add_argument("--message", type=Path,
+                        help='your own e-mail text: a JSON file {"subject": ..., "body": ...} with {placeholders}')
     create.add_argument("-y", "--yes", action="store_true", help="send without asking for confirmation")
     create.set_defaults(handler=cmd_create)
 

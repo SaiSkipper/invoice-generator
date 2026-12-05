@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from enum import Enum
 from pathlib import Path
 
 CENT = Decimal("0.01")
@@ -76,6 +77,38 @@ class Company:
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+class Status(str, Enum):
+    """Where the payment of an invoice stands."""
+
+    AWAITING = "awaiting"  # to be paid within a period, e.g. 30 days
+    UNPAID = "unpaid"  # to be paid now (due on receipt)
+    PAID = "paid"  # already paid: the invoice works as a receipt
+
+    @property
+    def label(self) -> str:
+        return {"awaiting": "Awaiting payment", "unpaid": "Unpaid", "paid": "Paid"}[self.value]
+
+    @classmethod
+    def parse(cls, text: str) -> Status | None:
+        """A status as people write it in a spreadsheet; None for an empty cell."""
+        key = " ".join(str(text or "").lower().replace("_", " ").replace("-", " ").split())
+        if not key:
+            return None
+        for status, words in STATUS_WORDS.items():
+            if key in words:
+                return status
+        raise ValueError(f"status {str(text).strip()!r} is not known (use Paid, Unpaid or Awaiting payment)")
+
+
+STATUS_WORDS = {
+    Status.PAID: {"paid", "paid in full", "yes", "y", "true", "1", "done", "settled", "received", "مدفوع", "مدفوعة"},
+    Status.UNPAID: {"unpaid", "not paid", "no", "n", "false", "0", "due", "due now", "due on receipt",
+                    "غير مدفوع", "غير مدفوعة"},
+    Status.AWAITING: {"awaiting", "awaiting payment", "pending", "open", "sent", "outstanding", "later",
+                      "بانتظار الدفع", "قيد الانتظار"},
+}
+
+
 @dataclass
 class Invoice:
     number: str
@@ -87,6 +120,48 @@ class Invoice:
     items: list[Item] = field(default_factory=list)
     notes: str = ""
     tax_rate: Decimal = Decimal("0")
+    status: Status = Status.AWAITING
+    paid_date: date | None = None
+
+    def set_status(self, status: Status, days: int | None = None, paid_date: date | None = None) -> None:
+        """Change the status and keep the dates consistent with it.
+
+        Awaiting payment: due `days` after the issue date. Unpaid: due on the issue date. Paid: no due date.
+        """
+        if status is Status.AWAITING:
+            if days is None:
+                days = self.payment_days or 30
+            if days < 1:
+                raise ValueError("the payment period must be at least 1 day")
+            self.due_date = self.issue_date + timedelta(days=days)
+            self.paid_date = None
+        elif status is Status.UNPAID:
+            self.due_date, self.paid_date = self.issue_date, None
+        else:
+            self.due_date, self.paid_date = None, paid_date or self.paid_date
+        self.status = status
+
+    @property
+    def payment_days(self) -> int | None:
+        """Days between the issue date and the due date, e.g. 30."""
+        return (self.due_date - self.issue_date).days if self.due_date else None
+
+    def is_overdue(self, today: date | None = None) -> bool:
+        return self.status is not Status.PAID and self.due_date is not None and self.due_date < (today or date.today())
+
+    @property
+    def amount_due(self) -> Decimal:
+        return Decimal("0.00") if self.status is Status.PAID else self.total
+
+    @property
+    def payment_message(self) -> str:
+        """One sentence about payment, printed on the invoice and used in e-mails."""
+        if self.status is Status.PAID:
+            when = f" on {self.paid_date:%d %B %Y}" if self.paid_date else ""
+            return f"Paid in full{when}. Thank you!"
+        if self.status is Status.UNPAID or not self.due_date:
+            return "Payment is due on receipt."
+        return f"Please pay within {self.payment_days} days, by {self.due_date:%d %B %Y}."
 
     @property
     def subtotal(self) -> Decimal:

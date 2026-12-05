@@ -10,14 +10,14 @@ import csv
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable
 
 from openpyxl import load_workbook
 
-from .models import EMAIL, Company, Invoice, Item
+from .models import EMAIL, Company, Invoice, Item, Status
 
 COLUMNS = {
     "customer": {"customer", "customer name", "client", "name", "company"},
@@ -29,6 +29,10 @@ COLUMNS = {
     "date": {"date", "invoice date", "issue date"},
     "notes": {"notes", "note", "comment"},
     "invoice": {"invoice", "invoice number", "invoice no", "number"},
+    "status": {"status", "payment status", "paid", "state"},
+    "due_days": {"due in", "due in days", "due days", "payment days", "days to pay", "terms", "payment terms"},
+    "due_date": {"due date", "due", "pay by"},
+    "paid_date": {"paid on", "paid date", "payment date", "date paid"},
 }
 REQUIRED = ("customer", "description", "quantity", "unit_price")
 DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d %b %Y")
@@ -48,7 +52,9 @@ class LoadResult:
 
 
 def _normalize(header: str) -> str:
-    return re.sub(r"[\s_]+", " ", (header or "").strip().lower())
+    """ "Due in (days)" → "due in days", "Unit_Price:" → "unit price"."""
+    text = re.sub(r"[()\[\]{}:#?*.]", " ", (header or "").lower())
+    return re.sub(r"[\s_]+", " ", text).strip()
 
 
 def parse_decimal(value: Any, name: str) -> Decimal:
@@ -105,10 +111,37 @@ class Numberer:
         return number
 
 
+def parse_days(value: Any) -> int | None:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    days = parse_decimal(text, "payment period")
+    if days != days.to_integral() or days < 1:
+        raise ValueError(f"payment period {text!r} must be a whole number of days, at least 1")
+    return int(days)
+
+
+def apply_payment(invoice: Invoice, company: Company, status: Any = "", days: Any = "", due: Any = "",
+                  paid: Any = "") -> None:
+    """Set status and dates from what the orders file says; empty values fall back to sensible defaults.
+
+    No status but a "paid on" date means paid. A due date or a number of days means awaiting payment.
+    """
+    parsed = Status.parse(status)
+    days, due, paid = parse_days(days), parse_date(due), parse_date(paid)
+    if due is not None:
+        if due < invoice.issue_date:
+            raise ValueError(f"due date {due:%Y-%m-%d} is before the invoice date {invoice.issue_date:%Y-%m-%d}")
+        days = max((due - invoice.issue_date).days, 1)
+    if parsed is None:
+        parsed = Status.PAID if paid else Status.AWAITING
+    invoice.set_status(parsed, days or company.payment_days or 30, paid)
+
+
 def _finish(invoice: Invoice, company: Company) -> Invoice:
     invoice.tax_rate = company.tax_rate
-    if invoice.due_date is None:
-        invoice.due_date = invoice.issue_date + timedelta(days=company.payment_days)
+    if invoice.status is Status.AWAITING and invoice.due_date is None:
+        invoice.set_status(Status.AWAITING, company.payment_days or 30)
     return invoice
 
 
@@ -200,6 +233,9 @@ def load_rows(rows: Iterable[tuple[int, list[str]]], source: str, company: Compa
                     issue_date=parse_date(cell("date")) or today,
                 )
             invoice = invoices[key]
+            payment = [cell(name) for name in ("status", "due_days", "due_date", "paid_date")]
+            if any(payment) or len(invoice.items) == 0:  # the last row that says something about payment wins
+                apply_payment(invoice, company, *payment)
             invoice.items.append(item)
             invoice.customer_email = invoice.customer_email or email
             invoice.customer_address = invoice.customer_address or cell("address").replace("\\n", "\n")
@@ -255,10 +291,11 @@ def load_json(path: Path, company: Company, start: int = 1, today: date | None =
                 customer_email=check_email(str(customer.get("email", ""))),
                 customer_address=str(customer.get("address", "")),
                 issue_date=parse_date(entry.get("date")) or today,
-                due_date=parse_date(entry.get("due_date")),
                 items=items,
                 notes=str(entry.get("notes", "")),
             )
+            apply_payment(invoice, company, entry.get("status", ""), entry.get("due_in_days", ""),
+                          entry.get("due_date", ""), entry.get("paid_date", ""))
             result.invoices.append(_finish(invoice, company))
         except (ValueError, AttributeError) as error:
             reason = str(error) if isinstance(error, ValueError) else "items must be JSON objects"

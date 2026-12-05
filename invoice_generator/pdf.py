@@ -12,7 +12,7 @@ from fpdf import FPDF
 from fpdf.fonts import FontFace
 from pypdf import PdfReader, PdfWriter
 
-from .models import Company, Invoice, format_money, format_quantity
+from .models import Company, Invoice, Status, format_money, format_quantity
 
 # fontTools prints harmless warnings for some Windows fonts while embedding them.
 logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
@@ -20,6 +20,19 @@ logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
 ACCENT = (31, 78, 121)
 GREY = (89, 89, 89)
 LIGHT = (221, 235, 247)
+# Badge colours per status: (text, background)
+BADGES = {
+    "PAID": ((21, 128, 61), (220, 252, 231)),
+    "AWAITING PAYMENT": ((180, 83, 9), (254, 243, 199)),
+    "UNPAID": ((185, 28, 28), (254, 226, 226)),
+    "OVERDUE": ((185, 28, 28), (254, 226, 226)),
+}
+
+
+def badge_text(invoice: Invoice) -> str:
+    if invoice.status is not Status.PAID and invoice.is_overdue():
+        return "OVERDUE"
+    return invoice.status.label.upper()
 
 # A Unicode TrueType font is used when one is found (accents, €, etc.); otherwise the built-in Helvetica.
 FONT_CANDIDATES = [
@@ -84,9 +97,23 @@ def render(pdf: InvoicePDF, invoice: Invoice, company: Company) -> None:
     pdf.cell(width * 0.5, 6, t(f"Invoice No. {invoice.number}"), align="R", new_x="LEFT", new_y="NEXT")
     pdf.use(9, color=GREY)
     pdf.cell(width * 0.5, 5, f"Date: {invoice.issue_date:%d %B %Y}", align="R", new_x="LEFT", new_y="NEXT")
-    if invoice.due_date:
+    if invoice.status is Status.PAID and invoice.paid_date:
+        pdf.cell(width * 0.5, 5, f"Paid: {invoice.paid_date:%d %B %Y}", align="R", new_x="LEFT", new_y="NEXT")
+    elif invoice.status is Status.UNPAID:
+        pdf.cell(width * 0.5, 5, "Due on receipt", align="R", new_x="LEFT", new_y="NEXT")
+    elif invoice.due_date:
         pdf.cell(width * 0.5, 5, f"Due: {invoice.due_date:%d %B %Y}", align="R", new_x="LEFT", new_y="NEXT")
-    pdf.set_xy(pdf.l_margin, max(left_bottom, pdf.get_y()) + 8)
+
+    # Status badge, right-aligned under the dates
+    label = badge_text(invoice)
+    color, background = BADGES[label]
+    pdf.use(8.5, True, color)
+    badge_w = pdf.get_string_width(label) + 6
+    pdf.set_fill_color(*background)
+    pdf.set_xy(pdf.l_margin + width - badge_w, pdf.get_y() + 1.5)
+    pdf.cell(badge_w, 6, label, align="C", fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_fill_color(255, 255, 255)  # the items table uses the current fill colour for every other row
+    pdf.set_xy(pdf.l_margin, max(left_bottom, pdf.get_y()) + 6)
 
     # Customer
     pdf.use(8, True, GREY)
@@ -130,13 +157,19 @@ def render(pdf: InvoicePDF, invoice: Invoice, company: Company) -> None:
     pdf.cell(label_w, 9, "TOTAL", align="R", fill=True)
     pdf.use(12, True, ACCENT)
     pdf.cell(value_w, 9, format_money(invoice.total, currency), align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+    if invoice.status is Status.PAID:
+        for label, value in (("Paid", -invoice.total), ("Amount due", invoice.amount_due)):
+            pdf.set_x(label_x)
+            pdf.use(10, color=GREY)
+            pdf.cell(label_w, 6.5, label, align="R")
+            pdf.use(10, label == "Amount due")
+            pdf.cell(value_w, 6.5, format_money(value, currency), align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(8)
 
     # Notes and payment
-    for title, text in (("NOTES", invoice.notes),
-                        ("PAYMENT", "\n".join(p for p in (
-                            f"Please pay within {company.payment_days} days, by {invoice.due_date:%d %B %Y}."
-                            if invoice.due_date else "", company.payment_details) if p))):
+    # Bank details are only useful while something is still to be paid
+    payment = [invoice.payment_message] + ([company.payment_details] if invoice.status is not Status.PAID else [])
+    for title, text in (("NOTES", invoice.notes), ("PAYMENT", "\n".join(p for p in payment if p))):
         if text:
             pdf.use(8, True, GREY)
             pdf.cell(0, 5, title, new_x="LMARGIN", new_y="NEXT")
@@ -173,6 +206,7 @@ def merge_pdfs(paths: list[Path], target: Path) -> Path:
 NUMBER_PATTERN = re.compile(r"Invoice No\.\s*(\S+)")
 TOTAL_PATTERN = re.compile(r"TOTAL\s*([\d,]+\.\d{2})\s*([A-Z]{3})?")
 CUSTOMER_PATTERN = re.compile(r"BILL TO\s*\n(.+)")
+STATUS_PATTERN = re.compile(r"\b(AWAITING PAYMENT|UNPAID|OVERDUE|PAID)\b")
 
 
 @dataclass(frozen=True)
@@ -182,13 +216,19 @@ class PdfSummary:
     customer: str
     total: Decimal
     currency: str
+    status: str = ""  # PAID, AWAITING PAYMENT, UNPAID or OVERDUE, as printed on the badge
+
+    @property
+    def is_paid(self) -> bool:
+        return self.status == "PAID"
 
 
 def read_invoice_pdf(path: Path) -> PdfSummary:
     """Extract the invoice number, customer and total from a PDF made by this tool."""
     text = "\n".join(page.extract_text() or "" for page in PdfReader(str(path)).pages)
     number, total, customer = NUMBER_PATTERN.search(text), TOTAL_PATTERN.search(text), CUSTOMER_PATTERN.search(text)
+    status = STATUS_PATTERN.search(text)
     if not number or not total:
         raise ValueError(f"{path.name} does not look like an invoice made by this tool")
     return PdfSummary(path, number.group(1), customer.group(1).strip() if customer else "",
-                      Decimal(total.group(1).replace(",", "")), total.group(2) or "")
+                      Decimal(total.group(1).replace(",", "")), total.group(2) or "", status.group(1) if status else "")

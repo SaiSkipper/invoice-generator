@@ -22,13 +22,15 @@ from docx.shared import Cm, Pt, RGBColor
 from docx.table import _Cell, _Row
 from docx.text.paragraph import Paragraph
 
-from .models import Company, Invoice, Item, format_money, format_quantity
+from .models import Company, Invoice, Item, Status, format_money, format_quantity
 
 PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 DEFAULT_TEMPLATE = Path(__file__).resolve().parent / "templates" / "invoice_template.docx"
 ITEM_ROW_MARKER = "{{description}}"
 ACCENT = RGBColor(0x1F, 0x4E, 0x79)
 GREY = RGBColor(0x59, 0x59, 0x59)
+STATUS_COLORS = {Status.PAID: RGBColor(0x15, 0x80, 0x3D), Status.AWAITING: RGBColor(0xB4, 0x53, 0x09),
+                 Status.UNPAID: RGBColor(0xB9, 0x1C, 0x1C)}
 
 
 # --------------------------------------------------------------------------- values
@@ -56,9 +58,23 @@ def invoice_values(invoice: Invoice, company: Company) -> dict[str, str]:
         "total": format_money(invoice.total, currency),
         "currency": currency,
         "notes": invoice.notes,
-        "payment_terms": f"Please pay within {company.payment_days} days, by {invoice.due_date:%d %B %Y}."
-        if invoice.due_date else "",
+        "status": invoice.status.label.upper(),
+        "due_line": due_line(invoice),
+        "paid_date": f"{invoice.paid_date:%d %B %Y}" if invoice.paid_date else "",
+        "amount_due": format_money(invoice.amount_due, currency),
+        "payment_terms": invoice.payment_message,
+        # bank details are only useful while something is still to be paid
+        "payment_details": "" if invoice.status is Status.PAID else company.payment_details,
     }
+
+
+def due_line(invoice: Invoice) -> str:
+    """The line under the invoice date: "Due: 04 January 2027", "Due on receipt" or "Paid: …"."""
+    if invoice.status is Status.PAID:
+        return f"Paid: {invoice.paid_date:%d %B %Y}" if invoice.paid_date else "Paid"
+    if invoice.status is Status.UNPAID or not invoice.due_date:
+        return "Due on receipt"
+    return f"Due: {invoice.due_date:%d %B %Y}"
 
 
 def item_values(item: Item, currency: str) -> dict[str, str]:
@@ -137,6 +153,9 @@ def fill_template(invoice: Invoice, company: Company, template: Path = DEFAULT_T
     values = invoice_values(invoice, company)
     for paragraph in _all_paragraphs(document):
         _replace(paragraph, values, unknown)
+        for run in paragraph.runs:  # colour the status line: green when paid, amber or red otherwise
+            if run.text.strip() == values["status"]:
+                run.font.color.rgb = STATUS_COLORS[invoice.status]
     if unknown:
         known = ", ".join(sorted(values) + sorted(item_values(invoice.items[0], "") if invoice.items else []))
         raise ValueError(f"Unknown placeholder(s) in the template: {', '.join(sorted(unknown))}. "
@@ -215,7 +234,8 @@ def create_default_template(path: Path = DEFAULT_TEMPLATE) -> Path:
     _write(info, "INVOICE", 24, True, ACCENT, right, new=False)
     _write(info, "Invoice No. {{invoice_number}}", 10, True, align=right)
     _write(info, "Date: {{issue_date}}", 9, color=GREY, align=right)
-    _write(info, "Due: {{due_date}}", 9, color=GREY, align=right)
+    _write(info, "{{due_line}}", 9, color=GREY, align=right)
+    _write(info, "{{status}}", 10, True, align=right)
 
     document.add_paragraph()
     _write(document, "BILL TO", 8, True, GREY)

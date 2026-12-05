@@ -10,21 +10,25 @@ import threading
 import tkinter as tk
 import webbrowser
 from dataclasses import fields
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
-from .emailer import (SmtpSettings, build_message, detect_provider, explain_error, save_dotenv, save_previews,
-                      send_all, send_test, settings_values)
+from .emailer import (PLACEHOLDERS, MessageTemplate, SmtpSettings, build_message, detect_provider, explain_error,
+                      save_dotenv, save_previews, send_all, send_test, settings_values)
 from .generator import Output, create_invoices
 from .loader import Issue, LoadResult, load_orders
-from .models import Company, Invoice, format_money, format_quantity
+from .models import Company, Invoice, Status, format_money, format_quantity
+from .pdf import BADGES, badge_text
+from .word import due_line
 
 SAMPLE_DIR = Path(__file__).resolve().parent.parent / "sample_data"
 SETTINGS_FILE = Path.home() / ".invoice-generator" / "company.json"
 SMTP_FILE = Path.home() / ".invoice-generator" / "email.env"
+MESSAGE_FILE = Path.home() / ".invoice-generator" / "message.json"
 DEFAULT_OUTPUT = Path.home() / "Documents" / "Invoices"
 
 COLORS = {"bg": "#f3f4f6", "card": "#ffffff", "border": "#e5e7eb", "text": "#111827", "muted": "#6b7280",
@@ -46,6 +50,19 @@ def load_company() -> tuple[Company, Path | None]:
             except (ValueError, TypeError):
                 continue
     return Company(), None
+
+
+STATUS_ORDER = (Status.AWAITING, Status.UNPAID, Status.PAID)
+STATUS_TAGS = {"paid": COLORS["good"], "awaiting": "#b45309", "unpaid": COLORS["bad"], "overdue": COLORS["bad"]}
+
+
+def status_text(invoice: Invoice) -> str:
+    """Short status for the table: "Paid", "Awaiting · 14 days", "Unpaid" or "Overdue"."""
+    if invoice.is_overdue():
+        return "Overdue"
+    if invoice.status is Status.AWAITING:
+        return f"Awaiting · {plural(invoice.payment_days or 0, 'day')}"
+    return invoice.status.label
 
 
 def plural(count: int, word: str) -> str:
@@ -118,8 +135,13 @@ class InvoicePreview(tk.Canvas):
         text(545, 42, "INVOICE", 22, True, COLORS["navy"], "ne")
         text(545, 80, f"Invoice No. {invoice.number}", 9, True, anchor="ne")
         text(545, 95, f"Date: {invoice.issue_date:%d %B %Y}", 8, color=COLORS["muted"], anchor="ne")
-        if invoice.due_date:
-            text(545, 108, f"Due: {invoice.due_date:%d %B %Y}", 8, color=COLORS["muted"], anchor="ne")
+        text(545, 108, due_line(invoice), 8, color=COLORS["muted"], anchor="ne")
+        label = badge_text(invoice)
+        color, background = ("#%02x%02x%02x" % rgb for rgb in BADGES[label])
+        badge = text(541, 124, label, 7, True, color, "ne")
+        left, top, right, bottom = self.bbox(badge)
+        self.tag_lower(self.create_rectangle(left - 5, top - 2, right + 5, bottom + 2, fill=background, width=0),
+                       badge)
 
         text(50, 130, "BILL TO", 7, True, COLORS["muted"])
         text(50, 142, invoice.customer_name, 11, True)
@@ -151,9 +173,12 @@ class InvoicePreview(tk.Canvas):
                               width=0)
         text(440, y + 6, "TOTAL", 10, True, anchor="ne")
         text(539, y + 5, money(invoice.total), 11, True, COLORS["navy"], "ne")
-        if invoice.notes:
-            text(50, y + 50, "NOTES", 7, True, COLORS["muted"])
-            text(50, y + 62, invoice.notes, 8)
+        y += 50
+        for title, value in (("NOTES", invoice.notes), ("PAYMENT", invoice.payment_message)):
+            if value:
+                text(50, y, title, 7, True, COLORS["muted"])
+                text(50, y + 12, value, 8)
+                y += 34 + 12 * value.count("\n")
 
 
 class Table(ttk.Frame):
@@ -392,6 +417,113 @@ def load_smtp() -> SmtpSettings | None:
     return None
 
 
+def load_message() -> MessageTemplate:
+    """The message saved in the app, or the default one (also when the saved file is damaged)."""
+    try:
+        return MessageTemplate.load(MESSAGE_FILE)
+    except ValueError:
+        return MessageTemplate()
+
+
+class MessageDialog(tk.Toplevel):
+    """Edit the e-mail subject and text, with {placeholders} and a live preview for one invoice."""
+
+    def __init__(self, app: App, example: Invoice, on_close: Callable[[], None] | None = None) -> None:
+        super().__init__(app.root)
+        self.app, self.example, self.on_close = app, example, on_close
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.title("E-mail message")
+        self.configure(bg=COLORS["bg"], padx=20, pady=16)
+        self.transient(app.root)
+        self.geometry("980x640")
+        self.columnconfigure(0, weight=3, uniform="m")
+        self.columnconfigure(1, weight=2, uniform="m")
+        self.rowconfigure(3, weight=1)
+        template = load_message()
+
+        ttk.Label(self, text="Subject", style="Bold.TLabel").grid(row=0, column=0, sticky="w")
+        self.subject = ttk.Entry(self)
+        self.subject.insert(0, template.subject)
+        self.subject.grid(row=1, column=0, sticky="ew", pady=(2, 10), padx=(0, 16))
+        ttk.Label(self, text="Message", style="Bold.TLabel").grid(row=2, column=0, sticky="w")
+        self.body = tk.Text(self, font=FONT, wrap="word", relief="solid", borderwidth=1, undo=True, height=12)
+        self.body.insert("1.0", template.body)
+        self.body.grid(row=3, column=0, sticky="nsew", pady=(2, 0), padx=(0, 16))
+        self.last_field: tk.Widget = self.body
+        for widget in (self.subject, self.body):
+            widget.bind("<FocusIn>", lambda e: setattr(self, "last_field", e.widget))
+            widget.bind("<KeyRelease>", lambda _e: self.update_preview())
+
+        side = ttk.Frame(self)
+        side.grid(row=0, column=1, rowspan=4, sticky="nsew")
+        ttk.Label(side, text="Click to insert", style="Bold.TLabel").pack(anchor="w")
+        ttk.Label(side, style="Muted.TLabel", wraplength=340, justify="left",
+                  text="These words are replaced for every customer.").pack(anchor="w", pady=(0, 6))
+        chips = ttk.Frame(side)
+        chips.pack(anchor="w", fill="x")
+        for index, name in enumerate(PLACEHOLDERS):
+            ttk.Button(chips, text="{" + name + "}", command=lambda n=name: self.insert(n)).grid(
+                row=index // 2, column=index % 2, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Label(side, text=f"Preview for {example.customer_name}", style="Bold.TLabel").pack(anchor="w",
+                                                                                            pady=(14, 2))
+        self.preview = tk.Text(side, font=FONT, wrap="word", height=12, relief="flat", bg=COLORS["card"],
+                               padx=10, pady=8, state="disabled")
+        self.preview.pack(fill="both", expand=True)
+        self.error = ttk.Label(self, style="Error.TLabel", wraplength=900, justify="left")
+        self.error.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        buttons = ttk.Frame(self)
+        buttons.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(buttons, text="Reset to default", command=self.reset).pack(side="left")
+        ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right")
+        ttk.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(side="right", padx=8)
+        self.update_preview()
+        self.grab_set()
+
+    def template(self) -> MessageTemplate:
+        return MessageTemplate(self.subject.get(), self.body.get("1.0", "end").rstrip("\n"))
+
+    def insert(self, name: str) -> None:
+        self.last_field.insert("insert", "{" + name + "}")
+        self.last_field.focus_set()
+        self.update_preview()
+
+    def update_preview(self) -> MessageTemplate | None:
+        template = self.template()
+        try:
+            subject, body = template.render(self.example, self.app.company)
+        except ValueError as error:
+            self.error.configure(text=str(error))
+            return None
+        self.error.configure(text="")
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("1.0", f"Subject: {subject}\n\n{body}")
+        self.preview.configure(state="disabled")
+        return template
+
+    def reset(self) -> None:
+        default = MessageTemplate()
+        self.subject.delete(0, "end")
+        self.subject.insert(0, default.subject)
+        self.body.delete("1.0", "end")
+        self.body.insert("1.0", default.body)
+        self.update_preview()
+
+    def save(self) -> None:
+        template = self.update_preview()
+        if template is None:
+            return
+        template.save(MESSAGE_FILE)
+        self.app.status.set("E-mail message saved.")
+        self.close()
+
+    def close(self) -> None:
+        self.destroy()
+        if self.on_close:
+            self.on_close()
+
+
 class EmailDialog(tk.Toplevel):
     def __init__(self, app: App, output: Output, folder: Path) -> None:
         super().__init__(app.root)
@@ -399,21 +531,30 @@ class EmailDialog(tk.Toplevel):
         self.title("E-mail invoices")
         self.configure(bg=COLORS["bg"], padx=20, pady=16)
         self.transient(app.root)
-        self.geometry("800x500")
+        self.geometry("820x520")
         self.settings: SmtpSettings | None = None
 
-        table = Table(self, [("Customer", 190, "w"), ("E-mail", 220, "w"), ("Attachment", 290, "w")], height=8)
+        table = Table(self, [("Customer", 180, "w"), ("E-mail", 210, "w"), ("Status", 130, "w"),
+                             ("Attachment", 220, "w")], height=8)
         table.tree.tag_configure("missing", foreground=COLORS["bad"])
         for created in output.created:
             invoice = created.invoice
             email = invoice.customer_email or "no e-mail address, will be skipped"
-            table.tree.insert("", "end", values=(invoice.customer_name, email, created.pdf.name if created.pdf else ""),
+            table.tree.insert("", "end", values=(invoice.customer_name, email, status_text(invoice),
+                                                 created.pdf.name if created.pdf else ""),
                               tags=() if invoice.customer_email else ("missing",))
         table.pack(fill="both", expand=True)
 
+        message_row = ttk.Frame(self)
+        message_row.pack(fill="x", pady=(12, 0))
+        self.subject_label = ttk.Label(message_row, style="Bold.TLabel")
+        self.subject_label.pack(side="left")
+        ttk.Button(message_row, text="Edit message…", command=self.edit_message).pack(side="right")
+        self.refresh_message()
+
         self.messages_count = sum(1 for c in output.created if c.pdf and c.invoice.customer_email)
         self.smtp_note = ttk.Label(self, style="Muted.TLabel", wraplength=740, justify="left")
-        self.smtp_note.pack(anchor="w", pady=(12, 0))
+        self.smtp_note.pack(anchor="w", pady=(10, 0))
 
         buttons = ttk.Frame(self)
         buttons.pack(fill="x", pady=(14, 0))
@@ -441,9 +582,21 @@ class EmailDialog(tk.Toplevel):
         if self.winfo_exists():
             self.grab_set()
 
+    def edit_message(self) -> None:
+        example = self.output.created[0].invoice
+        MessageDialog(self.app, example, on_close=self.refresh_message)
+
+    def refresh_message(self) -> None:
+        example = self.output.created[0].invoice
+        subject, _ = load_message().render(example, self.app.company)
+        self.subject_label.configure(text=f"Subject: {subject}")
+        if self.winfo_exists():
+            self.grab_set()
+
     def messages(self) -> list:
         sender = self.settings.sender if self.settings else (self.app.company.email or "invoices@example.com")
-        messages = [build_message(c.invoice, self.app.company, c.pdf, sender)
+        template = load_message()
+        messages = [build_message(c.invoice, self.app.company, c.pdf, sender, template)
                     for c in self.output.created if c.pdf and c.invoice.customer_email]
         if not messages:
             messagebox.showinfo("E-mail invoices", "None of these customers has an e-mail address.", parent=self)
@@ -581,17 +734,39 @@ class App:
         self.issues_label.pack(side="left", padx=12)
         self.issues_label.bind("<Button-1>", lambda _e: self.show_issues())
 
-        self.table = Table(self.dashboard, [("Number", 110, "w"), ("Customer", 170, "w"), ("Items", 50, "e"),
-                                            ("Total", 115, "e"), ("E-mail", 150, "w")])
-        self.table.tree.tag_configure("no_email", foreground=COLORS["muted"])
+        self.table = Table(self.dashboard, [("Number", 100, "w"), ("Customer", 150, "w"), ("Total", 105, "e"),
+                                            ("Status", 125, "w"), ("E-mail", 120, "w")])
+        for tag, color in STATUS_TAGS.items():
+            self.table.tree.tag_configure(tag, foreground=color)
         self.table.tree.bind("<<TreeviewSelect>>", lambda _e: self._preview_selected())
         self.table.grid(row=1, column=0, sticky="nsew", padx=(0, 12))
 
         self.preview = InvoicePreview(self.dashboard)
-        self.preview.grid(row=0, column=1, rowspan=3, sticky="nsew")
+        self.preview.grid(row=0, column=1, rowspan=4, sticky="nsew")
+
+        # Status of the selected invoice: paid, unpaid, or awaiting payment within a number of days
+        status_bar = ttk.Frame(self.dashboard)
+        status_bar.grid(row=2, column=0, sticky="ew", pady=(8, 0), padx=(0, 12))
+        ttk.Label(status_bar, text="Status").pack(side="left")
+        self.status_var = tk.StringVar()
+        self.status_box = ttk.Combobox(status_bar, textvariable=self.status_var, state="readonly", width=17,
+                                       values=[s.label for s in STATUS_ORDER])
+        self.status_box.pack(side="left", padx=(8, 12))
+        self.status_box.bind("<<ComboboxSelected>>", lambda _e: self.change_status())
+        self.days_label = ttk.Label(status_bar, text="Pay within")
+        self.days_label.pack(side="left")
+        self.days_var = tk.StringVar(value="30")
+        self.days_box = ttk.Spinbox(status_bar, from_=1, to=365, width=5, textvariable=self.days_var,
+                                    command=self.change_status)
+        self.days_box.pack(side="left", padx=6)
+        self.days_box.bind("<Return>", lambda _e: self.change_status())
+        self.days_box.bind("<FocusOut>", lambda _e: self.change_status())
+        ttk.Label(status_bar, text="days").pack(side="left")
+        ttk.Button(status_bar, text="Apply to all", command=lambda: self.change_status(everyone=True)).pack(
+            side="right")
 
         options = ttk.Frame(self.dashboard)
-        options.grid(row=2, column=0, sticky="ew", pady=(10, 0), padx=(0, 12))
+        options.grid(row=3, column=0, sticky="ew", pady=(10, 0), padx=(0, 12))
         ttk.Label(options, text="Save to").grid(row=0, column=0, sticky="w")
         self.folder_var = tk.StringVar(value=str(DEFAULT_OUTPUT))
         ttk.Entry(options, textvariable=self.folder_var).grid(row=0, column=1, sticky="ew", padx=8)
@@ -651,12 +826,9 @@ class App:
         tree = self.table.tree
         tree.delete(*tree.get_children())
         for index, invoice in enumerate(result.invoices):
-            tree.insert("", "end", iid=str(index), tags=() if invoice.customer_email else ("no_email",), values=(
-                invoice.number, invoice.customer_name, len(invoice.items),
-                format_money(invoice.total, self.company.currency), invoice.customer_email or "—"))
-        grand = sum((i.total for i in result.invoices), Decimal("0"))
-        self.source_label.configure(text=f"{path.name}:  {len(result.invoices)} invoices, "
-                                         f"{format_money(grand, self.company.currency)} in total")
+            tree.insert("", "end", iid=str(index))
+            self._refresh_row(index)
+        self._update_summary()
         self.issues_label.configure(
             text=f"⚠ {len(result.issues)} problem(s), click for details" if result.issues else "")
         self.email_button.configure(state="disabled")
@@ -672,10 +844,77 @@ class App:
             messagebox.showwarning("Problems in the orders file",
                                    issue_text(self.result.issues) + "\n\nFix these rows in the file and open it again.")
 
-    def _preview_selected(self) -> None:
+    def _refresh_row(self, index: int) -> None:
+        invoice = self.result.invoices[index]
+        tag = "overdue" if invoice.is_overdue() else invoice.status.value
+        self.table.tree.item(str(index), tags=(tag,), values=(
+            invoice.number, invoice.customer_name, format_money(invoice.total, self.company.currency),
+            status_text(invoice), invoice.customer_email or "—"))
+
+    def _update_summary(self) -> None:
+        invoices = self.result.invoices
+        currency = self.company.currency
+        grand = sum((i.total for i in invoices), Decimal("0"))
+        due = sum((i.amount_due for i in invoices), Decimal("0"))
+        self.source_label.configure(text=f"{self.result_path.name}:  {plural(len(invoices), 'invoice')}, "
+                                         f"{format_money(grand, currency)}  ·  still to be paid "
+                                         f"{format_money(due, currency)}")
+
+    def _selected(self) -> tuple[int, Invoice] | None:
         selected = self.table.tree.selection()
         if self.result and selected:
-            self.preview.show(self.result.invoices[int(selected[0])], self.company)
+            index = int(selected[0])
+            return index, self.result.invoices[index]
+        return None
+
+    def _preview_selected(self) -> None:
+        current = self._selected()
+        if current:
+            invoice = current[1]
+            self.preview.show(invoice, self.company)
+            self.status_var.set(invoice.status.label)
+            if invoice.status is Status.AWAITING:
+                self.days_var.set(str(invoice.payment_days))
+            self._update_days_state()
+
+    def _update_days_state(self) -> None:
+        state = "normal" if self.status_var.get() == Status.AWAITING.label else "disabled"
+        self.days_box.configure(state=state)
+        self.days_label.configure(style="TLabel" if state == "normal" else "Muted.TLabel")
+
+    def change_status(self, everyone: bool = False) -> None:
+        """Apply the status (and payment period) chosen under the table to one or all invoices."""
+        current = self._selected()
+        if not current or not self.status_var.get():
+            return
+        status = next(s for s in Status if s.label == self.status_var.get())
+        self._update_days_state()
+        days = None
+        if status is Status.AWAITING:
+            try:
+                days = int(self.days_var.get())
+                if not 1 <= days <= 365:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning("Payment period", "Enter a number of days between 1 and 365.")
+                return
+        targets = range(len(self.result.invoices)) if everyone else [current[0]]
+        changed = False
+        for index in targets:
+            invoice = self.result.invoices[index]
+            before = (invoice.status, invoice.due_date)
+            invoice.set_status(status, days, paid_date=invoice.paid_date or (date.today() if status is Status.PAID
+                                                                              else None))
+            changed |= before != (invoice.status, invoice.due_date)
+            self._refresh_row(index)
+        if not changed:
+            return
+        self._update_summary()
+        self.preview.show(current[1], self.company)
+        if self.output:  # the files on disk show the old status now
+            self.output = None
+            self.email_button.configure(state="disabled")
+        self.status.set("Status changed. Press Create invoices to make the files with the new status.")
 
     def choose_folder(self) -> None:
         chosen = filedialog.askdirectory(title="Save invoices to")
