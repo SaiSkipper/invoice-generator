@@ -1,6 +1,6 @@
 # Invoice Generator
 
-![tests](https://img.shields.io/badge/tests-74%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-92%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![python-docx](https://img.shields.io/badge/python--docx-1.1-green)
 ![fpdf2](https://img.shields.io/badge/fpdf2-2.9-green)
@@ -22,10 +22,14 @@ with a preview mode that sends nothing.
    item row is repeated once per item. You can redesign the template in Word.
 4. **Creates a PDF invoice** directly with fpdf2, so Microsoft Word is not needed. Long invoices continue
    on a second page with page numbers.
-5. **Merges** all PDFs into `All invoices.pdf` with a bookmark per invoice (pypdf).
-6. **Reads PDFs back:** `invoice-generator read invoices/` extracts the number, customer and total from
-   each PDF with regular expressions and adds them up, a quick check before sending anything.
-7. **E-mails** every customer with the PDF attached (plain text + HTML body), over one SMTP connection.
+5. **Tracks payment.** Every invoice is *Paid*, *Unpaid* (due on receipt) or *Awaiting payment* within a
+   number of days you choose. The status is printed as a coloured badge on the invoice, a paid invoice shows
+   "Amount due 0.00" and no bank details, and an unpaid one past its due date is marked **OVERDUE**.
+6. **Merges** all PDFs into `All invoices.pdf` with a bookmark per invoice (pypdf).
+7. **Reads PDFs back:** `invoice-generator read invoices/` extracts the number, customer and total from
+   each PDF with regular expressions and adds them up, including what is **still to be paid**.
+8. **E-mails** every customer with the PDF attached (plain text + HTML body), over one SMTP connection.
+   You write the subject and text yourself, with placeholders such as `{customer_name}` or `{amount_due}`.
    One failed recipient does not stop the others.
 
 | The PDF invoice | E-mail step |
@@ -49,9 +53,11 @@ invoice-generator-app          # or: python -m invoice_generator.gui   (or doubl
 ```
 
 1. Click **Try the sample orders** or **Open orders…** (Excel, CSV or JSON). Click an invoice to preview it.
-2. Set your company once in **Company settings…** (name, address, currency, tax, bank details).
-3. Choose a folder and **Create invoices**.
-4. **E-mail invoices…** shows who gets what. **Preview only** saves the e-mails as `.eml` files you can
+2. Under the table, pick a **Status** for the selected invoice (Paid, Unpaid, Awaiting payment) and,
+   for Awaiting payment, how many days the customer has to pay. **Apply to all** changes every invoice.
+3. Set your company once in **Company settings…** (name, address, currency, tax, bank details).
+4. Choose a folder and **Create invoices**.
+5. **E-mail invoices…** shows who gets what. **Edit message…** lets you write the e-mail yourself (see below). **Preview only** saves the e-mails as `.eml` files you can
    open and check; **Send** sends them (after setting up **E-mail settings…** once, see below).
 
 ![Welcome screen](docs/screenshots/welcome.png)
@@ -63,7 +69,8 @@ invoice-generator create sample_data/orders.csv -c sample_data/company.json --me
 invoice-generator create orders.xlsx -c company.json -o invoices/december --start 41
 invoice-generator create orders.csv -c company.json --email preview     # saves .eml files, sends nothing
 invoice-generator create orders.csv -c company.json --email send        # asks before sending
-invoice-generator read invoices/                                       # list numbers and totals from the PDFs
+invoice-generator create orders.csv -c company.json --email preview --message my_message.json
+invoice-generator read invoices/                                       # numbers, totals, status, still to be paid
 invoice-generator template my_template.docx                            # copy the Word template to redesign it
 ```
 
@@ -94,14 +101,23 @@ with the row number you see in Excel:
 | Unit price | yes | Unit Price, Price, Rate |
 | E-mail, Address, Date, Notes | no | |
 | Invoice | no | Invoice, Invoice Number: groups rows by number instead of by customer |
+| Status | no | Status, Payment status, Paid: `Paid`, `Unpaid` or `Awaiting payment` (also yes/no, pending…) |
+| Due in (days) | no | Due in (days), Payment days, Terms: e.g. `14` |
+| Due date | no | Due date, Pay by: instead of a number of days |
+| Paid on | no | Paid on, Payment date: a paid date alone also means paid |
+
+Without a status, an invoice is awaiting payment within the company's `payment_days`.
 
 JSON, one object per invoice:
 
 ```json
 [{"customer": {"name": "Sunrise Bakery", "email": "owner@sunrisebakery.example"},
   "date": "2026-12-01",
+  "status": "awaiting", "due_in_days": 14,
   "items": [{"description": "Packaging design", "quantity": 1, "unit_price": 420}]}]
 ```
+
+`status`, `due_in_days`, `due_date` and `paid_date` are optional.
 
 ### Company settings
 
@@ -131,6 +147,24 @@ The settings are kept on your computer only, in `~/.invoice-generator/email.env`
 
 **On the command line:** copy `.env.example` to `.env` (it is in `.gitignore`) and fill it in, or set the
 `SMTP_*` environment variables. Port 465 uses SSL, any other port STARTTLS. Some networks block port 587: for Gmail, Yahoo and Zoho the app then retries on 465 by itself.
+
+### Your own e-mail text
+
+In the app, **E-mail invoices… → Edit message…** opens an editor with the subject and text. Click a
+placeholder to insert it; the preview on the right shows the e-mail for a real customer while you type, and a
+misspelled placeholder is pointed out before anything is sent. **Reset to default** brings back the original text.
+On the command line, put the same in a JSON file and pass `--message`:
+
+```json
+{"subject": "Invoice {invoice_number} from {company_name}",
+ "body": "Dear {customer_name},\n\nYour invoice for {total} is attached.\n{payment_message}\n\nThanks,\n{company_name}"}
+```
+
+Placeholders: `{customer_name}` `{invoice_number}` `{total}` `{amount_due}` `{status}` `{payment_message}`
+`{due_date}` `{issue_date}` `{company_name}`. `{payment_message}` fits the status: *"Please pay within 14 days,
+by 19 December 2026."*, *"Payment is due on receipt."* or *"Paid in full on 01 December 2026. Thank you!"*
+
+![Message editor](docs/screenshots/message.png)
 
 Always try `--email preview` (or *Preview only* in the app) first and open one of the `.eml` files.
 A good first test: put your own address in the orders file and send the invoices to yourself.
@@ -164,4 +198,4 @@ server, so no account or internet connection is needed. They run on GitHub Actio
 
 - A logo image in the PDF header
 - Credit notes and partial payments
-- Reminders for invoices that are past their due date
+- Reminder e-mails for overdue invoices
