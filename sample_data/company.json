@@ -1,0 +1,13 @@
+{
+  "name": "Bright Pixel Studio",
+  "address": "12 Example Street\nAmman, Jordan",
+  "email": "billing@brightpixel.example",
+  "phone": "+962 6 000 0000",
+  "website": "brightpixel.example",
+  "currency": "JOD",
+  "tax_rate": 0.16,
+  "tax_label": "VAT",
+  "payment_days": 30,
+  "payment_details": "Bank transfer to Example Bank, IBAN JO00 EXMP 0000 0000 0000 0000 0000 00",
+  "invoice_prefix": "INV"
+}

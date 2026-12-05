@@ -1,0 +1,15 @@
+[
+  {
+    "customer": {"name": "Sunrise Bakery", "email": "owner@sunrisebakery.example", "address": "Main Street 8\nMadaba"},
+    "date": "2026-12-01",
+    "items": [
+      {"description": "Packaging design", "quantity": 1, "unit_price": 420},
+      {"description": "Sticker printing (rolls)", "quantity": 5, "unit_price": 22.5}
+    ],
+    "notes": "50% deposit already received is not deducted here."
+  },
+  {
+    "customer": {"name": "Peak Consulting", "email": "ap@peakconsulting.example"},
+    "items": [{"description": "Presentation template", "quantity": 1, "unit_price": 275}]
+  }
+]

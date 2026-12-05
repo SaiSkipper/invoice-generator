@@ -1,0 +1,16 @@
+Customer,Email,Address,Description,Quantity,Unit Price,Notes
+Café Nour,orders@cafenour.example,5 Rainbow Street\nAmman,Logo design,1,350,Thank you for choosing us!
+Café Nour,orders@cafenour.example,,Menu design (pages),4,45,
+Café Nour,orders@cafenour.example,,Business cards – 500 pcs,2,39.99,
+Green Leaf Market,accounts@greenleaf.example,Industrial Area\nZarqa,Online shop setup,1,1200,
+Green Leaf Market,accounts@greenleaf.example,,Product photos,60,6.5,
+Green Leaf Market,accounts@greenleaf.example,,Hosting (months),12,15,Hosting renews every January.
+Atlas Travel,finance@atlastravel.example,Gardens Street 40\nIrbid,Social media posts,20,18,
+Atlas Travel,finance@atlastravel.example,,Video editing (hours),7.5,30,
+Blue Harbor Dental,office@blueharbor.example,Port Road 3\nAqaba,Website redesign,1,950,
+Blue Harbor Dental,office@blueharbor.example,,Appointment booking plug-in,1,180,
+Blue Harbor Dental,office@blueharbor.example,,Maintenance (hours),3,35,
+Nova Fitness,nova.fitness@example,City Mall\nAmman,Brand guidelines,1,600,
+Nova Fitness,,,Poster design,3,two,
+Olive & Thyme Restaurant,hello@oliveandthyme.example,Rainbow Street 17\nAmman,Photography session,1,400,
+Olive & Thyme Restaurant,hello@oliveandthyme.example,,Edited photos,35,4,

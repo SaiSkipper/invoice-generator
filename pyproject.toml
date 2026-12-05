@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "invoice-generator"
+version = "1.0.0"
+description = "Create invoices in Word and PDF from a list of orders (Excel, CSV or JSON), merge them into one PDF and e-mail them to customers."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["python-docx>=1.1", "fpdf2>=2.7.8", "pypdf>=4.0", "openpyxl>=3.1"]
+keywords = ["invoice", "pdf", "docx", "excel", "openpyxl", "python-docx", "fpdf2", "pypdf", "email", "automation"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+invoice-generator = "invoice_generator.cli:main"
+
+[project.gui-scripts]
+invoice-generator-app = "invoice_generator.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["invoice_generator*"]
+
+[tool.setuptools.package-data]
+invoice_generator = ["templates/*.docx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

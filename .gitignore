@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+
+# SMTP password lives here: never commit it
+.env
+
+# generated output
+invoices/
+my_template.docx
+
+# personal test files
+my_test_*
