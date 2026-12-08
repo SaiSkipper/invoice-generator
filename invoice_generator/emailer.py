@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import smtplib
 import socket
 import ssl
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
@@ -258,7 +260,8 @@ def build_message(invoice: Invoice, company: Company, pdf_path: Path, sender: st
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = sender
-    message["To"] = f"{invoice.customer_name} <{invoice.customer_email}>"
+    # Address quotes the name, so a comma or <...> in a name from the spreadsheet cannot add a recipient
+    message["To"] = Address(display_name=invoice.customer_name, addr_spec=invoice.customer_email.strip())
     if company.email:
         message["Reply-To"] = company.email
     message["Date"] = formatdate(localtime=True)
@@ -273,6 +276,12 @@ def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _file_name(text: str) -> str:
+    """Text made safe as a Windows file name: no folders, no characters Windows refuses."""
+    text = re.sub(r'[\\/|<>"?*\x00-\x1f]', "-", text.replace(":", ""))
+    return text.strip(" .")[:150] or "message"
+
+
 def save_previews(messages: list[EmailMessage], folder: Path) -> list[Path]:
     """Save messages as .eml files instead of sending them.
 
@@ -283,8 +292,7 @@ def save_previews(messages: list[EmailMessage], folder: Path) -> list[Path]:
         old.unlink()
     paths = []
     for index, message in enumerate(messages, start=1):
-        subject = message["Subject"].replace("/", "-").replace(":", "")
-        path = folder / f"{index:02d} - {subject}.eml"
+        path = folder / f"{index:02d} - {_file_name(message['Subject'])}.eml"
         path.write_bytes(bytes(message))
         paths.append(path)
     return paths

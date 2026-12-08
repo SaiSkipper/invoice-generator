@@ -203,3 +203,26 @@ def test_failed_login_closes_the_connection():
     with pytest.raises(smtplib.SMTPAuthenticationError):
         send_test(SmtpSettings.from_env(ENV, dotenv=None), smtp_factory=WrongPassword)
     assert WrongPassword.closed
+
+
+@pytest.mark.parametrize("name", ["Smith, John", "Bob <thief@evil.example>, Ann"])
+def test_customer_name_cannot_add_recipients(tmp_path: Path, invoice, company, name):
+    # The name comes from a spreadsheet: a comma or angle brackets in it must stay part of the name.
+    invoice.customer_name = name
+    message = build_message(invoice, company, create_pdf(invoice, company, tmp_path), "me@example.com")
+
+    addresses = message["To"].addresses
+    assert [a.addr_spec for a in addresses] == ["ap@acme.example"]
+    assert addresses[0].display_name == name
+
+
+def test_preview_names_are_safe_file_names(tmp_path: Path, invoice, company):
+    # The subject can carry a customer's name; on Windows \ ? * " < > | can't be in a file name.
+    invoice.customer_name = 'A\B?*"<x>|'
+    message = build_message(invoice, company, create_pdf(invoice, company, tmp_path), "me@example.com")
+    message.replace_header("Subject", 'Invoice for ..\..\A\B?*"<x>|')
+    folder = tmp_path / "preview"
+
+    (path,) = save_previews([message], folder)
+
+    assert path.parent == folder and path.exists()
