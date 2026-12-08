@@ -116,6 +116,7 @@ def test_pdf_shows_status_badge(tmp_path: Path, invoice, company):
     summary = read_invoice_pdf(create_pdf(invoice, company, tmp_path / "paid"))
     assert summary.status == "PAID" and summary.is_paid
 
+    invoice.issue_date = date.today()  # unpaid is due on its issue date: one in the past would print OVERDUE
     invoice.set_status(Status.UNPAID)
     assert read_invoice_pdf(create_pdf(invoice, company, tmp_path / "unpaid")).status == "UNPAID"
 
