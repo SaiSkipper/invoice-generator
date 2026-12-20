@@ -45,7 +45,6 @@ def invoice_values(invoice: Invoice, company: Company) -> dict[str, str]:
         "company_email": company.email,
         "company_phone": company.phone,
         "company_website": company.website,
-        "payment_details": company.payment_details,
         "invoice_number": invoice.number,
         "issue_date": f"{invoice.issue_date:%d %B %Y}",
         "due_date": f"{invoice.due_date:%d %B %Y}" if invoice.due_date else "",

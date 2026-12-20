@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from invoice_generator.models import Company, Invoice, Item, format_money, format_quantity, money
+from invoice_generator.models import Company, Item, format_money, format_quantity, money
 
 
 def test_money_rounds_half_up():
