@@ -1,6 +1,6 @@
 # Invoice Generator
 
-![tests](https://img.shields.io/badge/tests-92%20passed-brightgreen)
+[![tests](https://github.com/SaiSkipper/invoice-generator/actions/workflows/tests.yml/badge.svg)](https://github.com/SaiSkipper/invoice-generator/actions/workflows/tests.yml)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![python-docx](https://img.shields.io/badge/python--docx-1.1-green)
 ![fpdf2](https://img.shields.io/badge/fpdf2-2.9-green)
