@@ -19,20 +19,27 @@ from openpyxl import load_workbook
 
 from .models import EMAIL, Company, Invoice, Item, Status
 
+# Header names per field. Arabic ones are written folded (ا for أ إ آ, ه for ة, ي for ى),
+# as _normalize folds them.
 COLUMNS = {
-    "customer": {"customer", "customer name", "client", "name", "company"},
-    "email": {"email", "e-mail", "customer email", "mail"},
-    "address": {"address", "customer address", "billing address"},
-    "description": {"description", "item", "product", "service"},
-    "quantity": {"quantity", "qty", "hours", "units"},
-    "unit_price": {"unit price", "price", "rate", "unit cost"},
-    "date": {"date", "invoice date", "issue date"},
-    "notes": {"notes", "note", "comment"},
-    "invoice": {"invoice", "invoice number", "invoice no", "number"},
-    "status": {"status", "payment status", "paid", "state"},
-    "due_days": {"due in", "due in days", "due days", "payment days", "days to pay", "terms", "payment terms"},
-    "due_date": {"due date", "due", "pay by"},
-    "paid_date": {"paid on", "paid date", "payment date", "date paid"},
+    "customer": {"customer", "customer name", "client", "name", "company",
+                 "العميل", "عميل", "اسم العميل", "الزبون", "اسم الزبون", "الشركه", "الاسم"},
+    "email": {"email", "e-mail", "customer email", "mail",
+              "البريد", "البريد الالكتروني", "الايميل", "ايميل"},
+    "address": {"address", "customer address", "billing address",
+                "العنوان", "عنوان"},
+    "description": {"description", "item", "product", "service",
+                    "الوصف", "البيان", "الصنف", "المنتج", "الخدمه"},
+    "quantity": {"quantity", "qty", "hours", "units", "الكميه", "كميه", "العدد", "الساعات"},
+    "unit_price": {"unit price", "price", "rate", "unit cost", "السعر", "سعر الوحده", "سعر القطعه"},
+    "date": {"date", "invoice date", "issue date", "التاريخ", "تاريخ الفاتوره"},
+    "notes": {"notes", "note", "comment", "ملاحظات", "ملاحظه"},
+    "invoice": {"invoice", "invoice number", "invoice no", "number", "رقم الفاتوره"},
+    "status": {"status", "payment status", "paid", "state", "الحاله", "حاله الدفع"},
+    "due_days": {"due in", "due in days", "due days", "payment days", "days to pay", "terms", "payment terms",
+                 "مده الدفع", "ايام الدفع"},
+    "due_date": {"due date", "due", "pay by", "تاريخ الاستحقاق"},
+    "paid_date": {"paid on", "paid date", "payment date", "date paid", "تاريخ الدفع"},
 }
 REQUIRED = ("customer", "description", "quantity", "unit_price")
 DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y", "%d %b %Y")
@@ -51,9 +58,12 @@ class LoadResult:
     source: str = ""
 
 
+_ARABIC_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي", "ـ": None})
+
+
 def _normalize(header: str) -> str:
-    """ "Due in (days)" → "due in days", "Unit_Price:" → "unit price"."""
-    text = re.sub(r"[()\[\]{}:#?*.]", " ", (header or "").lower())
+    """ "Due in (days)" → "due in days", "Unit_Price:" → "unit price", "الكمية" → "الكميه"."""
+    text = re.sub(r"[()\[\]{}:#?*.]", " ", (header or "").lower().translate(_ARABIC_FOLD))
     return re.sub(r"[\s_]+", " ", text).strip()
 
 

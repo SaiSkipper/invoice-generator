@@ -95,10 +95,10 @@ with the row number you see in Excel:
 
 | Field | Required | Accepted header names |
 |---|---|---|
-| Customer | yes | Customer, Client, Name, Company |
-| Description | yes | Description, Item, Product, Service |
-| Quantity | yes | Quantity, Qty, Hours, Units |
-| Unit price | yes | Unit Price, Price, Rate |
+| Customer | yes | Customer, Client, Name, Company · العميل، الزبون |
+| Description | yes | Description, Item, Product, Service · الوصف، البيان، الصنف |
+| Quantity | yes | Quantity, Qty, Hours, Units · الكمية، العدد |
+| Unit price | yes | Unit Price, Price, Rate · السعر، سعر الوحدة |
 | E-mail, Address, Date, Notes | no | |
 | Invoice | no | Invoice, Invoice Number: groups rows by number instead of by customer |
 | Status | no | Status, Payment status, Paid: `Paid`, `Unpaid` or `Awaiting payment` (also yes/no, pending…) |
@@ -107,6 +107,9 @@ with the row number you see in Excel:
 | Paid on | no | Paid on, Payment date: a paid date alone also means paid |
 
 Without a status, an invoice is awaiting payment within the company's `payment_days`.
+
+Headers can also be in Arabic (the other fields too: العنوان، التاريخ، ملاحظات، الحالة…), and Arabic names and
+descriptions are written joined and right to left in the PDF.
 
 JSON, one object per invoice:
 

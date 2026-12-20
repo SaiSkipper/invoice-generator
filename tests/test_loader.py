@@ -85,6 +85,16 @@ def test_csv_missing_columns(tmp_path: Path, company):
         load_orders(path, company)
 
 
+def test_csv_with_arabic_headers(tmp_path: Path, company):
+    path = write(tmp_path / "o.csv", "العميل,البريد الالكتروني,العنوان,الوصف,الكميه,سعر الوحدة,ملاحظات\n"
+                                     "مقهى نور,a@nour.example,عمّان,تصميم شعار,2,150,شكراً\n")
+    result = load_orders(path, company)
+    assert not result.issues
+    invoice = result.invoices[0]
+    assert (invoice.customer_name, invoice.customer_email, invoice.notes) == ("مقهى نور", "a@nour.example", "شكراً")
+    assert invoice.items[0].description == "تصميم شعار" and invoice.subtotal == Decimal("300")
+
+
 def test_json_orders(tmp_path: Path, company):
     path = write(tmp_path / "o.json", '{"invoices": ['
                  '{"customer": "Acme", "items": [{"description": "Logo", "unit_price": 100}]},'

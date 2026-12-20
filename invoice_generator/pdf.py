@@ -51,6 +51,9 @@ class InvoicePDF(FPDF):
         self.set_auto_page_break(True, margin=20)
         self.font_family_name = self._load_font()
         self.unicode = self.font_family_name != "helvetica"
+        if self.unicode:
+            # Joins Arabic letters and lays right-to-left text out in the right order (needs uharfbuzz).
+            self.set_text_shaping(True)
 
     def _load_font(self) -> str:
         for regular, bold in FONT_CANDIDATES:

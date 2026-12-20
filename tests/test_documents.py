@@ -95,6 +95,17 @@ def test_pdf_round_trip(tmp_path: Path, invoice, company):
         ("INV-2026-0001", "Acme Ltd", Decimal("498.78"), "JOD")
 
 
+def test_pdf_writes_arabic_joined_and_right_to_left(tmp_path: Path, invoice, company):
+    # Without text shaping the letters come out unjoined and in reverse order (رون ىهقم).
+    invoice.customer_name = "مقهى نور"
+    invoice.items[0] = Item("تصميم شعار", Decimal("1"), Decimal("350"))
+    path = create_pdf(invoice, company, tmp_path)
+    text = PdfReader(path).pages[0].extract_text()
+    assert "مقهى نور" in text and "تصميم شعار" in text, text
+    summary = read_invoice_pdf(path)
+    assert (summary.number, summary.customer, summary.total) == ("INV-2026-0001", "مقهى نور", Decimal("498.78"))
+
+
 def test_pdf_with_many_items_spans_pages(tmp_path: Path, invoice, company):
     invoice.items = [Item(f"Item {n}", Decimal("1"), Decimal("1")) for n in range(80)]
     path = create_pdf(invoice, company, tmp_path)

@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Create invoices in Word and PDF from a list of orders (Excel, CSV or JSON), merge them into one PDF and e-mail them to customers."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["python-docx>=1.1", "fpdf2>=2.7.8", "pypdf>=4.0", "openpyxl>=3.1"]
+dependencies = ["python-docx>=1.1", "fpdf2>=2.7.8", "uharfbuzz>=0.40", "pypdf>=4.0", "openpyxl>=3.1"]
 keywords = ["invoice", "pdf", "docx", "excel", "openpyxl", "python-docx", "fpdf2", "pypdf", "email", "automation"]
 
 [project.optional-dependencies]
