@@ -199,3 +199,7 @@ server, so no account or internet connection is needed. They run on GitHub Actio
 - A logo image in the PDF header
 - Credit notes and partial payments
 - Reminder e-mails for overdue invoices
+
+## License
+
+MIT, see [LICENSE](LICENSE).
