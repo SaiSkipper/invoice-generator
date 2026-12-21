@@ -20,6 +20,7 @@ import re
 import smtplib
 import socket
 import ssl
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from email.headerregistry import Address
@@ -27,7 +28,6 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 from string import Formatter
-from typing import Callable, Iterator, Mapping
 
 from .models import EMAIL, Company, Invoice, format_money
 

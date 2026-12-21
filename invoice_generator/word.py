@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from docx import Document
 from docx.document import Document as DocumentType
@@ -248,7 +248,7 @@ def create_default_template(path: Path = DEFAULT_TEMPLATE) -> Path:
     widths = (Cm(9.5), Cm(2), Cm(2.75), Cm(2.75))
     titles = ("Description", "Qty", "Unit price", "Amount")
     fields = ("{{description}}", "{{quantity}}", "{{unit_price}}", "{{amount}}")
-    for column, (title, placeholder, width) in enumerate(zip(titles, fields, widths)):
+    for column, (title, placeholder, width) in enumerate(zip(titles, fields, widths, strict=False)):
         align = None if column == 0 else right
         head, body = items.rows[0].cells[column], items.rows[1].cells[column]
         _write(head, title, 9, True, RGBColor(0xFF, 0xFF, 0xFF), align, new=False)

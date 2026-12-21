@@ -9,16 +9,27 @@ import os
 import threading
 import tkinter as tk
 import webbrowser
+from collections.abc import Callable
 from dataclasses import fields
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Callable
 
-from .emailer import (PLACEHOLDERS, MessageTemplate, SmtpSettings, build_message, detect_provider, explain_error,
-                      save_dotenv, save_previews, send_all, send_test, settings_values)
+from .emailer import (
+    PLACEHOLDERS,
+    MessageTemplate,
+    SmtpSettings,
+    build_message,
+    detect_provider,
+    explain_error,
+    save_dotenv,
+    save_previews,
+    send_all,
+    send_test,
+    settings_values,
+)
 from .generator import Output, create_invoices
 from .loader import Issue, LoadResult, load_orders
 from .models import Company, Invoice, Status, format_money, format_quantity
@@ -137,7 +148,7 @@ class InvoicePreview(tk.Canvas):
         text(545, 95, f"Date: {invoice.issue_date:%d %B %Y}", 8, color=COLORS["muted"], anchor="ne")
         text(545, 108, due_line(invoice), 8, color=COLORS["muted"], anchor="ne")
         label = badge_text(invoice)
-        color, background = ("#%02x%02x%02x" % rgb for rgb in BADGES[label])
+        color, background = ("#{:02x}{:02x}{:02x}".format(*rgb) for rgb in BADGES[label])
         badge = text(541, 124, label, 7, True, color, "ne")
         left, top, right, bottom = self.bbox(badge)
         self.tag_lower(self.create_rectangle(left - 5, top - 2, right + 5, bottom + 2, fill=background, width=0),
@@ -825,7 +836,7 @@ class App:
         self.result, self.result_path, self.output = result, path, None
         tree = self.table.tree
         tree.delete(*tree.get_children())
-        for index, invoice in enumerate(result.invoices):
+        for index, _invoice in enumerate(result.invoices):
             tree.insert("", "end", iid=str(index))
             self._refresh_row(index)
         self._update_summary()

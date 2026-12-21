@@ -6,8 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from invoice_generator.emailer import (SmtpSettings, build_message, detect_provider, explain_error, read_dotenv,
-                                      save_dotenv, save_previews, send_all, send_test, settings_values)
+from invoice_generator.emailer import (
+    SmtpSettings,
+    build_message,
+    detect_provider,
+    explain_error,
+    read_dotenv,
+    save_dotenv,
+    save_previews,
+    send_all,
+    send_test,
+    settings_values,
+)
 from invoice_generator.pdf import create_pdf
 
 ENV = {"SMTP_HOST": "smtp.example.com", "SMTP_USER": "me@example.com", "SMTP_PASSWORD": "secret"}

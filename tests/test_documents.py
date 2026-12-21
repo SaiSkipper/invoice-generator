@@ -10,8 +10,7 @@ from pypdf import PdfReader
 from invoice_generator.generator import MERGED_NAME, create_invoices
 from invoice_generator.models import Item
 from invoice_generator.pdf import create_pdf, merge_pdfs, read_invoice_pdf
-from invoice_generator.word import (DEFAULT_TEMPLATE, create_default_template, fill_template, placeholders_in,
-                                    save_docx)
+from invoice_generator.word import DEFAULT_TEMPLATE, create_default_template, fill_template, placeholders_in, save_docx
 
 
 def items_table(document) -> None:

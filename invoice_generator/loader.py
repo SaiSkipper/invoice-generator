@@ -9,11 +9,12 @@ from __future__ import annotations
 import csv
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from openpyxl import load_workbook
 
@@ -225,7 +226,7 @@ def load_rows(rows: Iterable[tuple[int, list[str]]], source: str, company: Compa
 
         def cell(key: str) -> str:
             index = columns.get(key)
-            return row[index].strip() if index is not None and index < len(row) else ""
+            return row[index].strip() if index is not None and index < len(row) else ""  # noqa: B023 - called right away, inside this loop
 
         customer = cell("customer")
         key = cell("invoice") or customer.lower()
