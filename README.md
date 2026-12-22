@@ -18,6 +18,8 @@ with a preview mode that sends nothing.
 2. **Validates everything.** A price like `"two"`, a quantity of `0` or an e-mail address like
    `nova@example` is reported with its row number. An invoice with a broken row is **held back entirely**
    (an invoice with a line silently missing is worse than no invoice), and numbering has no gaps.
+   Prices are read the way people type them (`1,200.50`, `1.200,50`, `350 د.أ`, `٣٥٠`), and never guessed:
+   `10 x 5` is reported. Rows of two different customers never end up on one invoice.
 3. **Creates a Word invoice** by filling a `.docx` template: `{{ placeholders }}` are replaced and the
    item row is repeated once per item. You can redesign the template in Word.
 4. **Creates a PDF invoice** directly with fpdf2, so Microsoft Word is not needed. Long invoices continue
@@ -56,9 +58,11 @@ invoice-generator-app          # or: python -m invoice_generator.gui   (or doubl
 2. Under the table, pick a **Status** for the selected invoice (Paid, Unpaid, Awaiting payment) and,
    for Awaiting payment, how many days the customer has to pay. **Apply to all** changes every invoice.
 3. Set your company once in **Company settings…** (name, address, currency, tax, bank details).
-4. Choose a folder and **Create invoices**.
+4. Choose a folder and the **First number**, and **Create invoices**. If a number is already used for another
+   customer in that folder, the app offers the next free one.
 5. **E-mail invoices…** shows who gets what. **Edit message…** lets you write the e-mail yourself (see below). **Preview only** saves the e-mails as `.eml` files you can
-   open and check; **Send** sends them (after setting up **E-mail settings…** once, see below).
+   open and check; **Send** sends them (after setting up **E-mail settings…** once, see below). Sending again
+   offers only the ones that failed.
 
 ![Welcome screen](docs/screenshots/welcome.png)
 
@@ -177,6 +181,7 @@ A good first test: put your own address in the orders file and send the invoices
 ```text
 invoice_generator/
 ├── models.py      # Company, Invoice, Item; Decimal money and rounding
+├── numbers.py     # reading prices and quantities as people type them
 ├── loader.py      # Excel/CSV/JSON orders → invoices, validation with row numbers, numbering
 ├── word.py        # filling the .docx template, creating the default template
 ├── pdf.py         # drawing the PDF (fpdf2), merging and reading PDFs (pypdf + regex)

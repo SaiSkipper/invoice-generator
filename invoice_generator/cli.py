@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .emailer import MessageTemplate, SmtpSettings, build_message, save_previews, send_all
-from .generator import create_invoices
+from .generator import create_invoices, next_free_number, used_numbers
 from .loader import load_orders
 from .models import Company, format_money
 from .pdf import read_invoice_pdf
@@ -29,6 +29,13 @@ def cmd_create(args: argparse.Namespace) -> int:
         print("No invoices to create.")
         return EXIT_ERROR
 
+    used = used_numbers(result.invoices, args.output)
+    if used:
+        numbers = ", ".join(used[:5]) + ("…" if len(used) > 5 else "")
+        print(f"invoice-generator: {numbers} already used for another customer "
+              f"in {args.output}. Use --start {next_free_number(company, args.output)} or another folder, or delete "
+              "the old files; nothing was created.", file=sys.stderr)
+        return EXIT_ERROR
     output = create_invoices(result.invoices, company, args.output, word=not args.no_word, pdf=not args.no_pdf,
                              merge=args.merge, template=args.template)
     print(f"\nCreated {len(output.created)} invoice(s) in {args.output}:\n")

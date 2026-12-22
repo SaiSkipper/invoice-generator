@@ -84,10 +84,7 @@ class FakeSMTP:
         self.host, self.port, self.sent, self.calls = host, port, [], []
         FakeSMTP.instances.append(self)
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
+    def quit(self):
         self.calls.append("quit")
 
     def starttls(self, context):
@@ -236,3 +233,16 @@ def test_preview_names_are_safe_file_names(tmp_path: Path, invoice, company):
     (path,) = save_previews([message], folder)
 
     assert path.parent == folder and path.exists()
+
+
+def test_a_rude_goodbye_does_not_hide_what_was_sent(invoice, company, tmp_path):
+    class Rude(FakeSMTP):
+        def quit(self):
+            raise smtplib.SMTPResponseException(451, b"busy")
+
+        def close(self):
+            pass
+
+    settings = SmtpSettings.from_env(ENV, dotenv=None)
+    message = build_message(invoice, company, create_pdf(invoice, company, tmp_path), settings.sender)
+    assert [r.ok for r in send_all([message], settings, smtp_factory=Rude)] == [True]

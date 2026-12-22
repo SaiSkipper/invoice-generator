@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from invoice_generator.models import Company, Item, format_money, format_quantity, money
+from invoice_generator.models import Company, Invoice, Item, format_money, format_quantity, money
 
 
 def test_money_rounds_half_up():
@@ -50,3 +50,27 @@ def test_company_rejects_unknown_keys_and_bad_tax(tmp_path: Path):
     path.write_text('{"name": "X", "tax_rate": 16}', encoding="utf-8")
     with pytest.raises(ValueError, match="fraction"):
         Company.load(path)
+
+
+def test_unit_prices_and_quantities_show_what_is_charged():
+    from invoice_generator.models import format_price, format_quantity
+
+    assert format_price(Decimal("0.125"), "JOD") == "0.125 JOD" and format_price(Decimal("1200"), "") == "1,200.00"
+    assert [format_quantity(Decimal(q)) for q in ("0.125", "7.50", "1200", "1E+3")] == ["0.125", "7.5", "1,200", "1,000"]
+
+
+def test_file_names_are_safe():
+    assert Invoice("2026/001", "A/B: Ltd.").file_stem == "2026-001 - AB Ltd"
+    assert Invoice("../../x", "..").file_stem == "-..-x - customer"
+
+
+def test_company_file_problems(tmp_path):
+    path = tmp_path / "company.json"
+    for text, words in (('{"tax_rate": "16%"}', "fraction"), ('{"tax_rate": "nan"}', "fraction"),
+                        ('{"payment_days": 0}', "at least 1"), ("[]", "one JSON object")):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match=words):
+            Company.load(path)
+    path.write_text('{"name": "S", "payment_days": "14", "phone": null}', encoding="utf-8-sig")
+    company = Company.load(path)
+    assert (company.payment_days, company.phone) == (14, "")

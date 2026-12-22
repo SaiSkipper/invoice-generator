@@ -121,10 +121,14 @@ def test_pdf_shows_status_badge(tmp_path: Path, invoice, company):
     assert read_invoice_pdf(create_pdf(invoice, company, tmp_path / "unpaid")).status == "UNPAID"
 
 
-def test_word_values_follow_status(invoice, company):
+def test_word_values_follow_status(invoice, company, monkeypatch):
     invoice.set_status(Status.AWAITING, 14)
+    monkeypatch.setattr(type(invoice), "is_overdue", lambda self: False)
     values = invoice_values(invoice, company)
     assert values["status"] == "AWAITING PAYMENT" and values["due_line"] == "Due: 19 December 2026"
+    monkeypatch.setattr(type(invoice), "is_overdue", lambda self: True)
+    assert invoice_values(invoice, company)["status"] == "OVERDUE"  # as on the PDF
+    monkeypatch.undo()
     assert values["payment_details"] == company.payment_details
 
     invoice.set_status(Status.PAID, paid_date=TODAY)

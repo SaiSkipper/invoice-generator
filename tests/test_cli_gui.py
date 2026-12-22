@@ -25,6 +25,20 @@ def test_cli_create_merge_and_preview(tmp_path: Path, capsys):
     assert len(list((tmp_path / "email-preview").glob("*.eml"))) == 5
 
 
+def test_a_number_is_not_used_for_two_customers(tmp_path: Path, capsys):
+    orders = tmp_path / "o.csv"
+    orders.write_text("Customer,Item,Qty,Price\nAcme,x,1,10\n", encoding="utf-8")
+    out = tmp_path / "out"
+    assert main(["create", str(orders), "-o", str(out)]) == 0
+    assert main(["create", str(orders), "-o", str(out)]) == 0  # the same orders again: the files are made anew
+    orders.write_text("Customer,Item,Qty,Price\nBeta,x,1,10\n", encoding="utf-8")
+    capsys.readouterr()
+    assert main(["create", str(orders), "-o", str(out)]) == 1
+    assert "--start 2" in capsys.readouterr().err
+    assert main(["create", str(orders), "-o", str(out), "--start", "2"]) == 0
+    assert len(list(out.glob("*.pdf"))) == 2
+
+
 def test_cli_read_does_not_count_merged_file_twice(tmp_path: Path, capsys):
     main(["create", str(SAMPLE_DIR / "orders.csv"), "-c", COMPANY, "-o", str(tmp_path), "--merge", "--no-word"])
     capsys.readouterr()
@@ -192,3 +206,66 @@ def test_email_dialog_send_button_follows_settings(tmp_path: Path, monkeypatch, 
     assert not dialog.send_button.instate(["disabled"])
     assert "me@gmail.com" in dialog.smtp_note.cget("text")
     dialog.destroy()
+
+
+def test_app_first_number_and_settings_keep_statuses(tmp_path: Path, monkeypatch, window):
+    from invoice_generator import gui
+    from invoice_generator.models import Status
+
+    app = gui.App(window)
+    app.load(SAMPLE_DIR / "orders.csv")
+    app.folder_var.set(str(tmp_path))
+    app.create()
+    app.table.tree.selection_set("1")
+    window.update()
+    app.status_var.set("Paid")
+    app.change_status()
+    app.set_company(app.company)  # as Company settings… does
+    assert app.result.invoices[1].status is Status.PAID and app.result.invoices[2].status is not Status.PAID
+
+    orders = tmp_path / "next.csv"
+    orders.write_text("Customer,Item,Qty,Price\nSomeone new,x,1,10\n", encoding="utf-8")
+    app.load(orders)
+    asked = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: asked.append(a[1]) or True)
+    app.create()
+    assert "Start at 6 instead?" in asked[0]
+    assert app.result.invoices[0].number.endswith("-0006") and app.start_var.get() == "6"
+    assert len(list(tmp_path.glob("*-0006 - Someone new.pdf"))) == 1
+
+
+def test_sent_invoices_are_not_sent_again(tmp_path: Path, monkeypatch, window):
+    import time
+
+    from invoice_generator import gui
+    from invoice_generator.emailer import SendResult, save_dotenv, settings_values
+
+    monkeypatch.setattr(gui, "SMTP_FILE", tmp_path / "email.env")
+    save_dotenv(gui.SMTP_FILE, settings_values("me@gmail.com", "x"))
+    app = gui.App(window)
+    app.load(SAMPLE_DIR / "orders.csv")
+    app.folder_var.set(str(tmp_path / "out"))
+    app.create()
+    batches = []
+
+    def fake_send(messages, settings):
+        batches.append(messages)
+        return [SendResult(str(m["To"]), index != 1 or len(batches) > 1) for index, m in enumerate(messages)]
+
+    monkeypatch.setattr(gui, "send_all", fake_send)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(gui.messagebox, "askyesnocancel", lambda *a, **k: True)
+    told = []
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: told.append(a[1]))
+    for expected in (5, 1):
+        dialog = gui.EmailDialog(app, app.output, tmp_path / "out")
+        dialog.send()
+        if expected == 1:
+            dialog.destroy()  # closed while sending: the result is still told
+        count, deadline = len(told), time.monotonic() + 5
+        while len(told) == count and time.monotonic() < deadline:
+            window.update()
+            time.sleep(0.02)
+        assert len(batches[-1]) == expected
+    assert told[0].startswith("4 e-mails sent.") and told[1] == "1 e-mail sent."
+    assert len(app.output.sent) == 5

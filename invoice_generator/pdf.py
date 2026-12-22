@@ -12,7 +12,7 @@ from fpdf import FPDF
 from fpdf.fonts import FontFace
 from pypdf import PdfReader, PdfWriter
 
-from .models import Company, Invoice, Status, format_money, format_quantity
+from .models import Company, Invoice, Status, format_money, format_price, format_quantity
 
 # fontTools prints harmless warnings for some Windows fonts while embedding them.
 logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
@@ -30,9 +30,7 @@ BADGES = {
 
 
 def badge_text(invoice: Invoice) -> str:
-    if invoice.status is not Status.PAID and invoice.is_overdue():
-        return "OVERDUE"
-    return invoice.status.label.upper()
+    return invoice.badge
 
 # A Unicode TrueType font is used when one is found (accents, €, etc.); otherwise the built-in Helvetica.
 FONT_CANDIDATES = [
@@ -81,8 +79,8 @@ class InvoicePDF(FPDF):
 def render(pdf: InvoicePDF, invoice: Invoice, company: Company) -> None:
     pdf.add_page()
     width = pdf.epw  # usable page width
-    currency = company.currency
     t = pdf.text_
+    currency = t(company.currency)
 
     # Header: company on the left, invoice details on the right
     top = pdf.get_y()
@@ -141,7 +139,7 @@ def render(pdf: InvoicePDF, invoice: Invoice, company: Company) -> None:
         table.row(["Description", "Qty", "Unit price", "Amount"])
         for item in invoice.items:
             table.row([t(item.description), format_quantity(item.quantity),
-                       format_money(item.unit_price, currency), format_money(item.amount, currency)])
+                       format_price(item.unit_price, currency), format_money(item.amount, currency)])
     pdf.ln(3)
 
     # Totals

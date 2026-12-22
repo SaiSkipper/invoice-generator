@@ -2,14 +2,35 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .loader import number_prefix
 from .models import Company, Invoice
 from .pdf import create_pdf, merge_pdfs
 from .word import DEFAULT_TEMPLATE, save_docx
 
 MERGED_NAME = "All invoices.pdf"
+
+
+def used_numbers(invoices: list[Invoice], folder: Path) -> list[str]:
+    """Numbers of these invoices that a file in the folder already uses for another customer."""
+    if not folder.is_dir():
+        return []
+    stems = {path.stem for path in folder.iterdir() if path.suffix.lower() in (".pdf", ".docx")}
+    return [invoice.number for invoice in invoices
+            if any(stem.startswith(invoice.file_stem.split(" - ")[0] + " - ") and stem != invoice.file_stem
+                   for stem in stems)]
+
+
+def next_free_number(company: Company, folder: Path) -> int:
+    """The number after the highest one this year in the folder (1 for an empty folder)."""
+    prefix = number_prefix(company)
+    if not folder.is_dir():
+        return 1
+    found = [re.match(rf"{re.escape(prefix)}(\d+) - ", path.name) for path in folder.iterdir()]
+    return max((int(match.group(1)) for match in found if match), default=0) + 1
 
 
 @dataclass
@@ -23,6 +44,7 @@ class CreatedInvoice:
 class Output:
     created: list[CreatedInvoice] = field(default_factory=list)
     merged: Path | None = None
+    sent: set[str] = field(default_factory=set)  # numbers of the invoices already e-mailed
 
     @property
     def files(self) -> list[Path]:

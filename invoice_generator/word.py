@@ -22,7 +22,7 @@ from docx.shared import Cm, Pt, RGBColor
 from docx.table import _Cell, _Row
 from docx.text.paragraph import Paragraph
 
-from .models import Company, Invoice, Item, Status, format_money, format_quantity
+from .models import Company, Invoice, Item, Status, format_money, format_price, format_quantity
 
 PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 DEFAULT_TEMPLATE = Path(__file__).resolve().parent / "templates" / "invoice_template.docx"
@@ -57,7 +57,7 @@ def invoice_values(invoice: Invoice, company: Company) -> dict[str, str]:
         "total": format_money(invoice.total, currency),
         "currency": currency,
         "notes": invoice.notes,
-        "status": invoice.status.label.upper(),
+        "status": invoice.badge,
         "due_line": due_line(invoice),
         "paid_date": f"{invoice.paid_date:%d %B %Y}" if invoice.paid_date else "",
         "amount_due": format_money(invoice.amount_due, currency),
@@ -80,7 +80,7 @@ def item_values(item: Item, currency: str) -> dict[str, str]:
     return {
         "description": item.description,
         "quantity": format_quantity(item.quantity),
-        "unit_price": format_money(item.unit_price, currency),
+        "unit_price": format_price(item.unit_price, currency),
         "amount": format_money(item.amount, currency),
     }
 
@@ -154,7 +154,7 @@ def fill_template(invoice: Invoice, company: Company, template: Path = DEFAULT_T
         _replace(paragraph, values, unknown)
         for run in paragraph.runs:  # colour the status line: green when paid, amber or red otherwise
             if run.text.strip() == values["status"]:
-                run.font.color.rgb = STATUS_COLORS[invoice.status]
+                run.font.color.rgb = STATUS_COLORS[Status.UNPAID if invoice.is_overdue() else invoice.status]
     if unknown:
         known = ", ".join(sorted(values) + sorted(item_values(invoice.items[0], "") if invoice.items else []))
         raise ValueError(f"Unknown placeholder(s) in the template: {', '.join(sorted(unknown))}. "

@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import Enum
 from pathlib import Path
 
@@ -27,8 +27,18 @@ def format_money(value: Decimal, currency: str = "") -> str:
     return f"{text} {currency}".strip()
 
 
+def _decimals(value: Decimal) -> int:
+    """How many decimals a number needs (up to 6), so that 0.125 is not shown as 0.13."""
+    return min(max(-value.normalize().as_tuple().exponent, 0), 6)
+
+
+def format_price(value: Decimal, currency: str = "") -> str:
+    """A unit price: at least two decimals, more when it has them, so quantity x price gives the amount."""
+    return f"{value:,.{max(_decimals(value), 2)}f} {currency}".strip()
+
+
 def format_quantity(value: Decimal) -> str:
-    return f"{value:,.2f}".rstrip("0").rstrip(".") if value != value.to_integral() else f"{value:,.0f}"
+    return f"{value:,.{_decimals(value)}f}"
 
 
 @dataclass(frozen=True)
@@ -59,16 +69,30 @@ class Company:
     @classmethod
     def load(cls, path: Path) -> Company:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except UnicodeDecodeError:
+            raise ValueError(f"{path.name} is not saved as UTF-8") from None
         except json.JSONDecodeError as error:
             raise ValueError(f"{path.name} is not valid JSON: {error}") from None
+        if not isinstance(data, dict):
+            raise ValueError(f'{path.name} must hold one JSON object, e.g. {{"name": "Bright Pixel Studio"}}')
         unknown = set(data) - set(cls.__dataclass_fields__)
         if unknown:
             raise ValueError(f"Unknown setting(s) in {path.name}: {', '.join(sorted(unknown))}")
         if "tax_rate" in data:
-            data["tax_rate"] = Decimal(str(data["tax_rate"]))
-            if not Decimal("0") <= data["tax_rate"] < Decimal("1"):
+            try:
+                data["tax_rate"] = Decimal(str(data["tax_rate"]))
+            except InvalidOperation:
+                raise ValueError("tax_rate must be a fraction between 0 and 1, e.g. 0.16 for 16 %") from None
+            if data["tax_rate"].is_nan() or not Decimal("0") <= data["tax_rate"] < Decimal("1"):
                 raise ValueError("tax_rate must be a fraction between 0 and 1, e.g. 0.16 for 16 %")
+        if "payment_days" in data:
+            days = str(data["payment_days"]).strip()
+            if not days.isdecimal() or int(days) < 1:
+                raise ValueError("payment_days must be a whole number of days, at least 1")
+            data["payment_days"] = int(days)
+        for name in set(data) - {"tax_rate", "payment_days"}:
+            data[name] = "" if data[name] is None else str(data[name])
         return cls(**data)
 
     def save(self, path: Path) -> None:
@@ -122,6 +146,7 @@ class Invoice:
     tax_rate: Decimal = Decimal("0")
     status: Status = Status.AWAITING
     paid_date: date | None = None
+    auto_number: bool = False  # numbered by this tool, not by the orders file
 
     def set_status(self, status: Status, days: int | None = None, paid_date: date | None = None) -> None:
         """Change the status and keep the dates consistent with it.
@@ -150,6 +175,11 @@ class Invoice:
         return self.status is not Status.PAID and self.due_date is not None and self.due_date < (today or date.today())
 
     @property
+    def badge(self) -> str:
+        """The status as printed on the invoice: PAID, AWAITING PAYMENT, UNPAID or OVERDUE."""
+        return "OVERDUE" if self.is_overdue() else self.status.label.upper()
+
+    @property
     def amount_due(self) -> Decimal:
         return Decimal("0.00") if self.status is Status.PAID else self.total
 
@@ -161,7 +191,8 @@ class Invoice:
             return f"Paid in full{when}. Thank you!"
         if self.status is Status.UNPAID or not self.due_date:
             return "Payment is due on receipt."
-        return f"Please pay within {self.payment_days} days, by {self.due_date:%d %B %Y}."
+        days = f"{self.payment_days} day{'' if self.payment_days == 1 else 's'}"
+        return f"Please pay within {days}, by {self.due_date:%d %B %Y}."
 
     @property
     def subtotal(self) -> Decimal:
@@ -179,4 +210,5 @@ class Invoice:
     def file_stem(self) -> str:
         """A safe file name such as "INV-2026-0001 - Acme Ltd"."""
         name = UNSAFE_FILENAME.sub("", self.customer_name).strip(" .") or "customer"
-        return f"{self.number} - {name}"[:120]
+        number = UNSAFE_FILENAME.sub("-", self.number).strip(" .") or "invoice"  # numbers like 2026/001 are common
+        return f"{number} - {name}"[:120].rstrip(" .")

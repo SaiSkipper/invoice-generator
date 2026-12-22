@@ -12,7 +12,7 @@ import webbrowser
 from collections.abc import Callable
 from dataclasses import fields
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from email.utils import parseaddr
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -30,9 +30,10 @@ from .emailer import (
     send_test,
     settings_values,
 )
-from .generator import Output, create_invoices
-from .loader import Issue, LoadResult, load_orders
-from .models import Company, Invoice, Status, format_money, format_quantity
+from .generator import Output, create_invoices, next_free_number, used_numbers
+from .loader import Issue, LoadResult, give_numbers, load_orders
+from .models import Company, Invoice, Status, format_money, format_price, format_quantity
+from .numbers import parse_decimal
 from .pdf import BADGES, badge_text
 from .word import due_line
 
@@ -90,8 +91,8 @@ def company_from_form(values: dict[str, str]) -> Company:
     if not values.get("name", "").strip():
         raise ValueError("Company name is required")
     try:
-        tax = Decimal(values.get("tax_rate", "0").strip().rstrip("%") or "0") / 100
-    except InvalidOperation:
+        tax = parse_decimal(values.get("tax_rate", "").strip().rstrip("%٪") or "0", "Tax rate", True) / 100
+    except ValueError:
         raise ValueError("Tax rate must be a number, e.g. 16") from None
     if not Decimal("0") <= tax < Decimal("1"):
         raise ValueError("Tax rate must be between 0 and 100")
@@ -99,6 +100,8 @@ def company_from_form(values: dict[str, str]) -> Company:
         days = int(values.get("payment_days", "30") or 30)
     except ValueError:
         raise ValueError("Payment days must be a whole number") from None
+    if days < 1:
+        raise ValueError("Payment days must be at least 1")
     text_fields = {f.name for f in fields(Company)} - {"tax_rate", "payment_days"}
     return Company(tax_rate=tax, payment_days=days,
                    **{name: values.get(name, "").strip() for name in text_fields if name in values})
@@ -171,7 +174,7 @@ class InvoicePreview(tk.Canvas):
                                       width=0)
             text(56, y + 5, item.description[:48], 8)
             text(345, y + 5, format_quantity(item.quantity), 8, anchor="ne")
-            text(440, y + 5, money(item.unit_price), 8, anchor="ne")
+            text(440, y + 5, format_price(item.unit_price, company.currency), 8, anchor="ne")
             text(539, y + 5, money(item.amount), 8, anchor="ne")
             y += 20
         y += 10
@@ -604,11 +607,20 @@ class EmailDialog(tk.Toplevel):
         if self.winfo_exists():
             self.grab_set()
 
-    def messages(self) -> list:
+    def invoices(self) -> list[Invoice]:
+        """The invoices that can be e-mailed, in the order of messages()."""
+        return [c.invoice for c in self.output.created if c.pdf and c.invoice.customer_email]
+
+    def messages(self, skip: frozenset[str] | set[str] = frozenset()) -> list:
         sender = self.settings.sender if self.settings else (self.app.company.email or "invoices@example.com")
         template = load_message()
-        messages = [build_message(c.invoice, self.app.company, c.pdf, sender, template)
-                    for c in self.output.created if c.pdf and c.invoice.customer_email]
+        try:
+            messages = [build_message(c.invoice, self.app.company, c.pdf, sender, template)
+                        for c in self.output.created
+                        if c.pdf and c.invoice.customer_email and c.invoice.number not in skip]
+        except (ValueError, OSError) as error:  # e.g. a PDF that was deleted after it was made
+            messagebox.showerror("E-mail invoices", f"Could not write the e-mails:\n\n{error}", parent=self)
+            return []
         if not messages:
             messagebox.showinfo("E-mail invoices", "None of these customers has an e-mail address.", parent=self)
         return messages
@@ -618,7 +630,11 @@ class EmailDialog(tk.Toplevel):
         if not messages:
             return
         folder = self.folder / "email-preview"
-        save_previews(messages, folder)
+        try:
+            save_previews(messages, folder)
+        except OSError as error:
+            messagebox.showerror("E-mail invoices", f"Could not save the previews:\n\n{error}", parent=self)
+            return
         self.app.status.set(f"{plural(len(messages), 'e-mail preview')} saved in {folder}. Nothing was sent.")
         open_path(folder)
         self.destroy()
@@ -626,7 +642,23 @@ class EmailDialog(tk.Toplevel):
     def send(self) -> None:
         if not self.settings:
             return
-        messages = self.messages()
+        sent = self.output.sent
+        skip: set[str] = set()
+        if sent:
+            left = [i for i in self.invoices() if i.number not in sent]
+            if not left:
+                if not messagebox.askyesno("Send e-mails", "These invoices were already sent. Send all of them "
+                                                           "again?", parent=self):
+                    return
+            else:
+                again = messagebox.askyesnocancel(
+                    "Send e-mails", f"{plural(len(sent), 'invoice')} of these were already sent.\n\n"
+                                    f"Yes: send only the other {len(left)}.\nNo: send all of them again.", parent=self)
+                if again is None:
+                    return
+                skip = set(sent) if again else set()
+        numbers = [i.number for i in self.invoices() if i.number not in skip]
+        messages = self.messages(skip)
         if not messages:
             return
         sender = self.settings.sender
@@ -639,23 +671,26 @@ class EmailDialog(tk.Toplevel):
         settings = self.settings
 
         def done(results: object, error: Exception | None) -> None:
-            if not self.winfo_exists():
-                return
-            self.send_button.state(["!disabled"])
-            self.send_button.configure(text=f"Send {plural(self.messages_count, 'e-mail')}")
+            here = bool(self.winfo_exists())  # closed while sending: the result still has to be told
+            parent = self if here else self.app.root
+            if here:
+                self.send_button.state(["!disabled"])
+                self.send_button.configure(text=f"Send {plural(self.messages_count, 'e-mail')}")
             if error:  # connection or login problems are shown, not crashed on
                 self.app.status.set("Nothing was sent.")
-                messagebox.showerror("E-mail invoices", f"Could not send:\n\n{explain_error(error)}", parent=self)
+                messagebox.showerror("E-mail invoices", f"Could not send:\n\n{explain_error(error)}", parent=parent)
                 return
+            sent.update(n for n, r in zip(numbers, results, strict=True) if r.ok)  # type: ignore[call-overload]
             failed = [r for r in results if not r.ok]  # type: ignore[attr-defined]
             summary = f"{plural(len(results) - len(failed), 'e-mail')} sent."  # type: ignore[arg-type]
             if failed:
                 summary += "\n\nFailed:\n" + "\n".join(f"{r.recipient}: {r.error}" for r in failed)
-            messagebox.showinfo("E-mail invoices", summary, parent=self)
+            messagebox.showinfo("E-mail invoices", summary, parent=parent)
             self.app.status.set(summary.splitlines()[0])
-            self.destroy()
+            if self.winfo_exists():
+                self.destroy()
 
-        run_in_background(self, lambda: send_all(messages, settings), done)
+        run_in_background(self.app.root, lambda: send_all(messages, settings), done)
 
 
 def open_path(path: Path) -> None:
@@ -672,6 +707,7 @@ class App:
         self.company, _ = load_company()
         self.result: LoadResult | None = None
         self.output: Output | None = None
+        self.edited: set[int] = set()  # invoices whose status was changed in the window
 
         root.title("Invoice Generator")
         root.geometry("1240x820")
@@ -785,12 +821,21 @@ class App:
         options.columnconfigure(1, weight=1)
 
         checks = ttk.Frame(options)
-        checks.grid(row=1, column=0, columnspan=3, sticky="w", pady=8)
+        checks.grid(row=1, column=0, columnspan=3, sticky="ew", pady=8)
         self.word_var, self.pdf_var, self.merge_var = tk.BooleanVar(value=True), tk.BooleanVar(value=True), \
             tk.BooleanVar(value=True)
         ttk.Checkbutton(checks, text="Word (.docx)", variable=self.word_var).pack(side="left")
         ttk.Checkbutton(checks, text="PDF", variable=self.pdf_var).pack(side="left", padx=14)
         ttk.Checkbutton(checks, text="Also merge all PDFs into one file", variable=self.merge_var).pack(side="left")
+        numbering = ttk.Frame(checks)
+        numbering.pack(side="right")
+        ttk.Label(numbering, text="First number").pack(side="left")
+        self.start_var = tk.StringVar(value="1")
+        self.start_box = ttk.Spinbox(numbering, from_=1, to=999999, width=6, textvariable=self.start_var,
+                                     command=self.change_start)
+        self.start_box.pack(side="left", padx=(6, 0))
+        self.start_box.bind("<Return>", lambda _e: self.change_start())
+        self.start_box.bind("<FocusOut>", lambda _e: self.change_start())
 
         actions = ttk.Frame(options)
         actions.grid(row=2, column=0, columnspan=3, sticky="ew")
@@ -818,8 +863,42 @@ class App:
     def set_company(self, company: Company) -> None:
         self.company = company
         self._update_company_label()
-        if self.result:
-            self.load(self.result_path)
+        if not self.result:
+            return
+        before = {(i.customer_name, i.issue_date, i.subtotal): i for index, i in enumerate(self.result.invoices)
+                  if index in self.edited}
+        self.load(self.result_path)
+        for index, invoice in enumerate(self.result.invoices):  # a status set in the window survives new settings
+            old = before.get((invoice.customer_name, invoice.issue_date, invoice.subtotal))
+            if old:
+                invoice.status, invoice.due_date, invoice.paid_date = old.status, old.due_date, old.paid_date
+                self.edited.add(index)
+                self._refresh_row(index)
+        self._update_summary()
+        self._preview_selected()
+
+    def first_number(self) -> int:
+        text = self.start_var.get().strip()
+        if not text.isdecimal() or int(text) < 1:
+            self.start_var.set("1")
+            return 1
+        return int(text)
+
+    def change_start(self) -> None:
+        """Number the invoices again from the number typed in the window."""
+        if not self.result:
+            return
+        before = [i.number for i in self.result.invoices]
+        give_numbers(self.result.invoices, self.company, self.first_number())
+        if before == [i.number for i in self.result.invoices]:
+            return
+        for index in range(len(self.result.invoices)):
+            self._refresh_row(index)
+        self._preview_selected()
+        if self.output:  # the files on disk carry the old numbers
+            self.output = None
+            self.email_button.configure(state="disabled")
+        self.status.set("Numbers changed. Press Create invoices to make the files.")
 
     def open_orders(self) -> None:
         chosen = filedialog.askopenfilename(title="Open orders", filetypes=[("Orders", "*.xlsx *.xlsm *.csv *.json"),
@@ -829,11 +908,11 @@ class App:
 
     def load(self, path: Path) -> None:
         try:
-            result = load_orders(path, self.company)
+            result = load_orders(path, self.company, start=self.first_number())
         except (ValueError, OSError) as error:
             messagebox.showerror("Invoice Generator", f"Could not read the orders:\n\n{error}")
             return
-        self.result, self.result_path, self.output = result, path, None
+        self.result, self.result_path, self.output, self.edited = result, path, None, set()
         tree = self.table.tree
         tree.delete(*tree.get_children())
         for index, _invoice in enumerate(result.invoices):
@@ -841,7 +920,7 @@ class App:
             self._refresh_row(index)
         self._update_summary()
         self.issues_label.configure(
-            text=f"⚠ {len(result.issues)} problem(s), click for details" if result.issues else "")
+            text=f"⚠ {plural(len(result.issues), 'problem')}: show" if result.issues else "")
         self.email_button.configure(state="disabled")
         self.open_button.configure(state="disabled")
         self.create_button.configure(state="normal" if result.invoices else "disabled")
@@ -913,6 +992,7 @@ class App:
         changed = False
         for index in targets:
             invoice = self.result.invoices[index]
+            self.edited.add(index)
             before = (invoice.status, invoice.due_date)
             invoice.set_status(status, days, paid_date=invoice.paid_date or (date.today() if status is Status.PAID
                                                                               else None))
@@ -936,6 +1016,21 @@ class App:
         if not self.result or not self.result.invoices:
             return
         folder = Path(self.folder_var.get()).expanduser()
+        self.change_start()
+        used = used_numbers(self.result.invoices, folder)
+        if used:
+            free = next_free_number(self.company, folder)
+            automatic = all(i.auto_number for i in self.result.invoices if i.number in used)
+            if not automatic:
+                messagebox.showerror("Invoice Generator", f"{', '.join(used[:5])} from the orders file is already used "
+                                                          f"for another customer in {folder}.")
+                return
+            if not messagebox.askyesno("Invoice Generator", (
+                    f"{', '.join(used[:5])}{'…' if len(used) > 5 else ''} already used for another customer in this "
+                    f"folder. Two invoices must not share a number.\n\nStart at {free} instead?")):
+                return
+            self.start_var.set(str(free))
+            self.change_start()
         try:
             self.output = create_invoices(self.result.invoices, self.company, folder, word=self.word_var.get(),
                                           pdf=self.pdf_var.get(), merge=self.merge_var.get() and self.pdf_var.get())

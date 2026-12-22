@@ -79,6 +79,7 @@ def save_dotenv(path: Path, values: Mapping[str, str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = ["# E-mail settings for Invoice Generator. Keep this file private."]
     lines += [f'{key}="{value}"' for key, value in values.items() if value]
+    path.touch(mode=0o600)  # it holds a password: only for this user (Windows protects the home folder itself)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -341,8 +342,13 @@ def connect(settings: SmtpSettings, smtp_factory: Callable[..., smtplib.SMTP] | 
         if not fallback:
             raise
         server = _open(replace(settings, port=465), smtp_factory, timeout=30)
-    with server:
+    try:
         yield server
+    finally:
+        try:
+            server.quit()
+        except (smtplib.SMTPException, OSError):
+            server.close()  # the messages are already handed over: a rude goodbye is not a failure
 
 
 def explain_error(error: Exception) -> str:
@@ -380,6 +386,6 @@ def send_all(messages: list[EmailMessage], settings: SmtpSettings,
             try:
                 server.send_message(message)
                 results.append(SendResult(message["To"], True))
-            except smtplib.SMTPException as error:
+            except (smtplib.SMTPException, OSError, ValueError) as error:
                 results.append(SendResult(message["To"], False, str(error)))
     return results
