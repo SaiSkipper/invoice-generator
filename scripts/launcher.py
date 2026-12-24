@@ -24,7 +24,6 @@ def check(folder: Path) -> None:
     root.destroy()
 
 
-
 def main() -> int:
     if sys.argv[1:2] != ["--check"]:
         from invoice_generator.gui import main as start

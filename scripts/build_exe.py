@@ -12,6 +12,8 @@ PyInstaller.__main__.run([
     "--name", "InvoiceGenerator",
     "--windowed",
     "--noconfirm",
+    "--icon", str(ROOT / "scripts" / "icon.ico"),
+    "--recursive-copy-metadata", "invoice-generator",  # with the licences of the libraries inside
     "--paths", str(ROOT),
     "--add-data", f"{ROOT / 'sample_data'}:sample_data",
     "--add-data", f"{ROOT / 'invoice_generator' / 'templates'}:invoice_generator/templates",

@@ -269,3 +269,22 @@ def test_sent_invoices_are_not_sent_again(tmp_path: Path, monkeypatch, window):
         assert len(batches[-1]) == expected
     assert told[0].startswith("4 e-mails sent.") and told[1] == "1 e-mail sent."
     assert len(app.output.sent) == 5
+
+
+def test_an_unexpected_error_is_shown_once(monkeypatch):
+    import types
+
+    from invoice_generator import gui as module
+
+    shown = []
+    window = types.SimpleNamespace()
+    module.show_errors(window)
+    error = ValueError("odd file")
+
+    def showerror(title, text):
+        shown.append(text)
+        window.report_callback_exception(ValueError, error, None)  # it repeats while the message is open
+
+    monkeypatch.setattr(module.messagebox, "showerror", showerror)
+    window.report_callback_exception(ValueError, error, None)
+    assert len(shown) == 1 and "ValueError: odd file" in shown[0]

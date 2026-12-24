@@ -6,8 +6,10 @@ Start it with:  invoice-generator-app   or   python -m invoice_generator.gui
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import tkinter as tk
+import traceback
 import webbrowser
 from collections.abc import Callable
 from dataclasses import fields
@@ -1053,6 +1055,23 @@ class App:
             EmailDialog(self, self.output, Path(self.folder_var.get()).expanduser())
 
 
+def show_errors(root: tk.Tk) -> None:
+    """Show an unexpected error in the window: the Windows download has no console to print one to."""
+    showing = False
+
+    def show(_kind: type[BaseException], error: BaseException, _trace: object) -> None:
+        nonlocal showing
+        if sys.stderr:
+            traceback.print_exception(error)
+        if not showing:  # an error that repeats must not pile up windows
+            showing = True
+            messagebox.showerror("Something went wrong",
+                                 f"That did not work because of an unexpected error:\n\n{type(error).__name__}: {error}")
+            showing = False
+
+    root.report_callback_exception = show
+
+
 def main() -> None:
     try:  # sharp text on high-DPI Windows screens; must happen before the window exists
         from ctypes import windll
@@ -1061,6 +1080,9 @@ def main() -> None:
     except (ImportError, AttributeError, OSError):
         pass
     root = tk.Tk()
+    if getattr(sys, "frozen", False):
+        root.iconbitmap(default=sys.executable)
+    show_errors(root)
     App(root)
     root.mainloop()
 
