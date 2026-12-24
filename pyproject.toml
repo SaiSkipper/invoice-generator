@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "invoice-generator"
-version = "1.0.0"
+version = "1.1.0"
 description = "Create invoices in Word and PDF from a list of orders (Excel, CSV or JSON), merge them into one PDF and e-mail them to customers."
 readme = "README.md"
 requires-python = ">=3.10"

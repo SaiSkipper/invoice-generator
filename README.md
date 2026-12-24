@@ -40,6 +40,14 @@ with a preview mode that sends nothing.
 
 Money is calculated with `Decimal` and rounded half-up to the cent, never with floats.
 
+## Download for Windows
+
+**[Download InvoiceGenerator-windows.zip](https://github.com/SaiSkipper/invoice-generator/releases/latest/download/InvoiceGenerator-windows.zip)**,
+extract it and start `InvoiceGenerator.exe`. Python is not needed.
+
+The program is built from this code by [GitHub Actions](.github/workflows/release.yml), but it is not signed with a
+paid certificate. Windows may warn about it, and Smart App Control refuses to start it. If so, use Python as below.
+
 ## Installation
 
 ```bash

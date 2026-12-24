@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .loader import number_prefix
 from .models import Company, Invoice
-from .pdf import create_pdf, merge_pdfs
+from .pdf import create_pdf, merge_pdfs, small_fonts
 from .word import DEFAULT_TEMPLATE, save_docx
 
 MERGED_NAME = "All invoices.pdf"
@@ -59,13 +60,14 @@ def create_invoices(invoices: list[Invoice], company: Company, folder: Path, wor
     if merge and not pdf:
         raise ValueError("Merging needs PDF output")
     output = Output()
-    for invoice in invoices:
-        created = CreatedInvoice(invoice)
-        if word:
-            created.docx = save_docx(invoice, company, folder, template)
-        if pdf:
-            created.pdf = create_pdf(invoice, company, folder)
-        output.created.append(created)
+    with small_fonts(invoices, company) if pdf and len(invoices) > 1 else nullcontext() as fonts:
+        for invoice in invoices:
+            created = CreatedInvoice(invoice)
+            if word:
+                created.docx = save_docx(invoice, company, folder, template)
+            if pdf:
+                created.pdf = create_pdf(invoice, company, folder, fonts)
+            output.created.append(created)
     if merge and output.created:
         output.merged = merge_pdfs([c.pdf for c in output.created if c.pdf], folder / MERGED_NAME)
     return output

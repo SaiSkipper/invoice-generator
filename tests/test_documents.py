@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from pypdf import PdfReader
 
 from invoice_generator.generator import MERGED_NAME, create_invoices
 from invoice_generator.models import Item
-from invoice_generator.pdf import create_pdf, merge_pdfs, read_invoice_pdf
+from invoice_generator.pdf import create_pdf, installed_fonts, merge_pdfs, read_invoice_pdf, small_fonts
 from invoice_generator.word import DEFAULT_TEMPLATE, create_default_template, fill_template, placeholders_in, save_docx
 
 
@@ -147,3 +148,28 @@ def test_create_invoices_options(tmp_path: Path, invoice, company):
         create_invoices([invoice], company, tmp_path, word=False, pdf=False)
     with pytest.raises(ValueError, match="Merging"):
         create_invoices([invoice], company, tmp_path, pdf=False, merge=True)
+
+
+@pytest.mark.skipif(installed_fonts() is None, reason="needs one of the known fonts")
+def test_small_fonts_print_the_same_page(tmp_path: Path, invoice, company):
+    # Many invoices share fonts cut down to the characters they use: nothing may go missing or change.
+    invoice.customer_name = "شركة النور لا Zażółć Ωmega"
+    invoice.items.append(Item("تصميم شعار “fi ffl” AVATAR €", Decimal("2"), Decimal("12.345")))
+    full = create_pdf(invoice, company, tmp_path / "full")
+    with small_fonts([invoice], company) as fonts:
+        assert fonts and sum(Path(name).stat().st_size for name in fonts) < 400_000
+        small = create_pdf(invoice, company, tmp_path / "small", fonts)
+    assert not Path(fonts[0]).exists()
+
+    def page(path: Path) -> tuple[str, bytes]:
+        first = PdfReader(path).pages[0]
+        return first.extract_text(), first.get_contents().get_data()
+
+    assert page(small)[0] == page(full)[0]
+    assert page(small)[1] == page(full)[1]  # the same characters at the same places
+
+
+def test_a_batch_of_invoices_reads_back(tmp_path: Path, invoice, company):
+    other = replace(invoice, number="INV-2026-0002", customer_name="Şule Ñandú")
+    created = create_invoices([invoice, other], company, tmp_path, word=False).created
+    assert [read_invoice_pdf(c.pdf).customer for c in created] == [invoice.customer_name, "Şule Ñandú"]

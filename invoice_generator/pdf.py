@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
-from dataclasses import dataclass
+import string
+import tempfile
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
 
@@ -41,25 +46,63 @@ FONT_CANDIDATES = [
 ]
 
 
+PRINTED = string.printable + "·\u00a0"
+Fonts = tuple[str, str]  # the files of the regular and the bold style
+
+
+def installed_fonts() -> Fonts | None:
+    return next((pair for pair in FONT_CANDIDATES if all(Path(name).is_file() for name in pair)), None)
+
+
+@contextmanager
+def small_fonts(invoices: Iterable[Invoice], company: Company) -> Iterator[Fonts | None]:
+    """Copies of the fonts that hold only the characters these invoices use.
+
+    Every PDF embeds its fonts, and most of the time went into reading the full ones (thousands of characters)
+    again for each invoice. Cutting them down once makes a long run take less than half the time.
+    """
+    fonts = installed_fonts()
+    if fonts is None:
+        yield None
+        return
+    from fontTools import subset
+
+    # Everything printed comes from these records, apart from plain ASCII and the dot in the footer.
+    records = json.dumps([asdict(company), *map(asdict, invoices)], ensure_ascii=False, default=str)
+    text = records + PRINTED
+    with tempfile.TemporaryDirectory(prefix="invoice-fonts-", ignore_cleanup_errors=True) as folder:
+        small = []
+        for source in fonts:
+            options = subset.Options(notdef_outline=True, glyph_names=True)
+            font = subset.load_font(source, options)
+            subsetter = subset.Subsetter(options)
+            subsetter.populate(text=text)
+            subsetter.subset(font)
+            target = str(Path(folder) / Path(source).name)
+            subset.save_font(font, target, options)
+            font.close()
+            small.append(target)
+        yield small[0], small[1]
+
+
 class InvoicePDF(FPDF):
-    def __init__(self, company: Company) -> None:
+    def __init__(self, company: Company, fonts: Fonts | None = None) -> None:
         super().__init__(format="A4")
         self.company = company
         self.set_margins(18, 16, 18)
         self.set_auto_page_break(True, margin=20)
-        self.font_family_name = self._load_font()
+        self.font_family_name = self._load_font(fonts or installed_fonts())
         self.unicode = self.font_family_name != "helvetica"
         if self.unicode:
             # Joins Arabic letters and lays right-to-left text out in the right order (needs uharfbuzz).
             self.set_text_shaping(True)
 
-    def _load_font(self) -> str:
-        for regular, bold in FONT_CANDIDATES:
-            if Path(regular).is_file() and Path(bold).is_file():
-                self.add_font("Body", "", regular)
-                self.add_font("Body", "B", bold)
-                return "Body"
-        return "helvetica"
+    def _load_font(self, fonts: Fonts | None) -> str:
+        if fonts is None:
+            return "helvetica"
+        self.add_font("Body", "", fonts[0])
+        self.add_font("Body", "B", fonts[1])
+        return "Body"
 
     def text_(self, value: str) -> str:
         """Built-in fonts only know Latin-1: replace anything else instead of crashing."""
@@ -179,9 +222,10 @@ def render(pdf: InvoicePDF, invoice: Invoice, company: Company) -> None:
             pdf.ln(3)
 
 
-def create_pdf(invoice: Invoice, company: Company, folder: Path) -> Path:
+def create_pdf(invoice: Invoice, company: Company, folder: Path, fonts: Fonts | None = None) -> Path:
+    """fonts: from small_fonts(), when many invoices are made in one go."""
     folder.mkdir(parents=True, exist_ok=True)
-    pdf = InvoicePDF(company)
+    pdf = InvoicePDF(company, fonts)
     pdf.set_title(f"Invoice {invoice.number}")
     pdf.set_author(company.name)
     pdf.set_subject(f"Invoice for {invoice.customer_name}")
